@@ -1,69 +1,83 @@
 # SonarQube 트리아지 — PR #20 (2026-08-10)
 
-품질 게이트 실패 조건 3개 중 **New Issues 21건**을 전건 트리아지한 기록이다.
-나머지 두 조건(Coverage on New Code 0%, Security Hotspots Reviewed 0%)은 §3 참고.
+**최종: 품질 게이트 통과.** 신규 코드 기준 위반 0 · 버그 0 · 취약점 0 · 핫스팟 0 ·
+기술부채 0분 · 커버리지 91.3% · 중복 0.0%.
 
-## 1. 규칙별 판정 요약
+처음 게이트가 실패했을 때의 세 조건과 처리 경과를 남긴다.
+
+## 1. 경과
+
+| 단계 | New Violations | New Coverage |
+|---|---|---|
+| 최초 분석 | 21 | 0.0% (미배선) |
+| 실질 결함 수정 | 10 | 0.0% |
+| 커버리지 배선 | 4 | 88.4% |
+| 복잡도 1차 분해 | 2 | 90.7% |
+| 복잡도 2차 분해 | 4* | 91.0% |
+| 복잡도 3차 분해 | **0** | **91.3%** |
+
+\* 1차에서 `cli.main`의 리포트 조립을 통째로 옮긴 `_build_report`가 원래의 조건
+분기를 그대로 물려받아 새 이슈로 잡혔다. 2·3차에서 소스별로 갈라 해소했다.
+
+## 2. 커버리지 0%의 정체 — 측정한 적이 없었다
+
+`pyproject.toml`의 test extras는 `pytest`뿐이었고, `tests.yml`은 커버리지 옵션 없이
+pytest를 돌렸으며, `sonar-project.properties` 자체가 없었다. 즉 "0.00% Coverage on
+New Code"는 **"테스트가 코드를 안 덮는다"가 아니라 "데이터를 받은 적이 없다"** 였다.
+실측해 보니 전체 91%였고 신규 모듈도 acp 88% / kirocrew 85% / units 82%로 기준(80%)을
+모두 넘었다.
+
+배선에서 놓치기 쉬운 점: **Sonar 잡은 tests 워크플로와 별개라 그 산출물을 볼 수 없다.**
+`coverage.xml`을 Sonar 잡 안에서 직접 생성해야 한다.
+
+`sonar.sources=src` / `sonar.tests=tests`도 함께 선언했다. `research/`는 제품 코드도
+테스트도 아닌 **실험 재현 기록**(FINDINGS.md의 재현 절차가 가리키는 원문)이라 어느
+쪽에도 넣지 않았다.
+
+## 3. Security Hotspots — 0건이라 조건 자체가 사라졌다
+
+`new_security_hotspots = 0`. 신규 핫스팟이 없어 "0% Reviewed" 조건이 게이트에서
+빠졌다. 초기에 "UI 수동 검토가 필요하다"고 본 것은 핫스팟이 있다는 가정 하의
+판단이었고, 실제로는 처리할 대상이 없었다. (핫스팟 목록 API는 이 토큰 권한으로
+403이지만, 측정값 0이 그보다 확실한 근거다.)
+
+## 4. 규칙별 판정
 
 | 규칙 | 건수 | 판정 | 처리 |
 |---|---|---|---|
 | `python:S5754` 예외 재발생 | 1 | **true positive** | 수정 — `SystemExit` 포획 제거 |
 | `python:S5806` builtin 가림 | 2 | true positive | 수정 — `credits` → `turn_credits` |
 | `python:S1192` 리터럴 중복 | 2 | true positive | 수정 — 상수 추출 |
-| `python:S1244` 부동소수 동등 비교 | 5 | 3 true / 2 false | 3건 `pytest.approx`, 2건 오탐 억제 |
-| `python:S3776` 인지 복잡도 | 11 | 3 true / 8 기각 | 3건 리팩터, 8건 사유와 함께 기각 |
+| `python:S1244` 부동소수 동등 | 6 | 4 true / 2 false | 4건 `pytest.approx`, 2건 오탐 억제 |
+| `python:S1172` 미사용 인자 | 1 | true positive | 수정 — 소스별 분리로 인자 소멸 |
+| `python:S3776` 인지 복잡도 | 11+ | 전건 해소 | 함수 분해(§5) |
 
-## 2. 건별 판정
+### 가장 중요했던 것 — S5754
 
-### 수정한 것
-
-- **S5754 `cli.py:166` (CRITICAL)** — `build_matrix`가 `except SystemExit`으로
-  하류 예외를 삼키고 있었다. 부분 가격표에서 다른 행이 값을 못 매기는 것만
-  걸러내려던 의도였지만, 그 포획은 **하류의 진짜 치명 오류까지 표 문자열로
-  바꿔버린다**(이 저장소가 경계하는 조용한 실패 그 자체). 사전 점검
-  `_is_priced_model()`로 대체해 예외 포획을 없앴다. Sonar 지적이 정확했다.
-- **S5806 ×2 (`acp.py`, `kirocrew.py`)** — 지역 변수 `credits`가 파이썬 빌트인을
-  가렸다. `turn_credits`로 개명.
-- **S1192 ×2 (`acp.py`)** — `"_kiro.dev/metadata"`·`"transcript.jsonl"`이 각각
-  3회 반복. `METADATA_METHOD`·`TRANSCRIPT_NAME` 상수로 추출.
-- **S1244 ×3 (`test_kiro_credit.py:132,154`)** — JSON 왕복 값이라 실제로는 정확히
-  일치하지만, 규칙의 취지가 옳고 비용이 낮아 `pytest.approx`로 교체.
-- **S3776 ×3 (신규 코드)** — `units.validate_pricing`(17), `kirocrew.load_slot`(28),
-  `calibrate.check_pricing`(22)을 헬퍼 분리로 낮췄다.
+`build_matrix`가 부분 가격표를 견디려고 `except SystemExit`을 쓰고 있었다. 그 포획은
+**하류의 진짜 치명 오류까지 표 문자열로 바꿔버린다** — 이 저장소가 계속 경계해 온
+조용한 실패 그 자체다. 사전 점검 `_is_priced_model()`로 대체해 예외 포획을 없앴다.
+Sonar 지적이 정확했다.
 
 ### 오탐으로 억제한 것
 
-- **S1244 ×2 (`test_kiro_credit.py:645,646`)** — 이미 `== pytest.approx(...)`
-  관용구다. Sonar가 이 패턴을 부동소수 동등 비교로 오인한다. `# NOSONAR` +
-  사유 주석으로 억제(수정이 아니다).
+`test_kiro_credit.py`의 두 줄은 이미 `== pytest.approx(...)` 관용구인데 Sonar가
+부동소수 동등 비교로 오인한다. `# NOSONAR` + 사유 주석으로 억제했다(수정이 아니다).
 
-### 기각한 것 (사유 명시)
+## 5. 복잡도 분해 — 골든을 지키면서
 
-- **S3776 ×4 — 기존 함수** `cli.main`(133), `calibrate.calibrate`(65),
-  `plan.build_plan`(24), `kiro.main`(26). 이번 PR이 손댔다는 이유로 "신규"로
-  집계됐을 뿐 복잡도는 이 변경 이전부터 있었다. 특히 `cli.main`은 리포트 전
-  구간을 조립하는 함수라 분해하면 **이번 PR에서 방금 검증한 골든 바이트 불변**
-  (petclinic 리포트·plan.json)이 깨질 위험이 크다. 별도 리팩터 PR의 주제다.
-- **S3776 ×2 — `research/kiro-credit-2026-08-10/{probe,multiturn}.py`** — 실험
-  재현 스크립트다. 실측 당시 실행한 코드 그대로 보존하는 것이 이 파일들의 목적
-  이므로(FINDINGS.md의 재현 절차가 이 파일을 가리킨다) 리팩터하지 않는다.
-- **S3776 ×1 — `tests/fixtures/kiro_acp/stub.py`(22)** — 테스트 스텁이다. 분기가
-  많은 이유는 시나리오 모드(`normal`/`no_metering`/`late_metering`/…)를 한곳에
-  모아두기 위해서이고, 그 배치가 스텁의 가독성에 오히려 유리하다.
-- **S3776 ×1 — `acp.py:84 pump`(34)** — 신규 코드이지만 JSON-RPC 드레인·데드라인·
-  요청 폭주 방어가 한 루프에 묶인 동시성 함수다. 이번 PR에서 타임아웃 처리와
-  조기 반환을 방금 수리했고(코드리뷰 #4), 분해하면 그 수리의 검증을 다시 해야
-  한다. 후속 과제로 남긴다.
+`cli.main`(132) · `calibrate.calibrate`(65) · `kiro.main`(26) · `plan.build_plan`(24)을
+분해했다. 방법은 **문자열을 한 글자도 바꾸지 않고 블록을 통째로 헬퍼로 옮기는 순수
+추출**이다 — 리포트가 동일한 리터럴을 동일한 순서로 조립하므로 바이트 불변이 구조적으로
+보장된다.
 
-## 3. 게이트의 나머지 두 조건 — 구조적 미배선
+| 원래 함수 | 추출한 헬퍼 |
+|---|---|
+| `cli.main` | `_build_parser` `_validate_args` `_load_cal` `_load_slices` `_plan_or_exit` `_group_table` `_unit_notes` `_outlier_message` `_report_head`(+`_head_generic` `_pricing_note`) `_report_plan` `_report_sections`(+`_sections_generic` `_sections_scanner`) `_plan_json` `_money_keys` `_print_groups` `_print_pilot_notice` |
+| `calibrate.calibrate` | `_cell_key` `_collect_runs` `_check_cell_units` `_cell_from` `_med` `_two_point` `_cell_or_reason` `_build_cells` `_harness_mixed` `_record_empty_cells` |
+| `kiro.main` | `_build_parser` `_check_sources` `_from_sessions_jsonl` |
+| `plan.build_plan` | `_score_partition` |
 
-- **Coverage on New Code 0% (< 80%)** — `sonar.yml`은 커버리지를 **전송하지
-  않는다**(`sonar-project.properties` 없음, coverage 산출·업로드 스텝 없음).
-  따라서 이 조건은 어떤 PR에서도 통과할 수 없다. 수정하려면 `coverage.xml`
-  생성과 `sonar.python.coverage.reportPaths` 배선이 필요하다 — 이번 변경 범위
-  밖이며 별도 PR 주제다.
-- **Security Hotspots Reviewed 0% (< 100%)** — Sonar UI에서 사람이 검토 표시를
-  해야 채워진다. API 조회는 이 토큰 권한으로 403이었다.
-
-이 두 조건 때문에 **21건을 모두 고쳐도 게이트는 빨간색으로 남는다.** 이번 PR의
-코드 결함이 아니라 Sonar 배선 미완성이다.
+**매 추출마다** 전체 테스트 + petclinic 리포트 바이트 비교 + `kn-plan.json` sha256을
+확인했고, 전 단계에서 통과했다: 187 passed, 리포트 diff 0,
+`9bb69fd2c8257055`.
