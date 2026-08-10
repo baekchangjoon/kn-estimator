@@ -11,6 +11,8 @@
 import argparse, json, statistics, sys
 from pathlib import Path
 
+from . import units
+
 PRICING = {"opus": {"input": 5.0, "output": 25.0},
            "sonnet": {"input": 3.0, "output": 15.0},
            "haiku": {"input": 1.0, "output": 5.0},
@@ -49,7 +51,32 @@ def _load_ledger(ledger_path):
     return rows
 
 
-def calibrate(ledger_path, runs_dir, include=None, min_runs=2):
+
+def _req_field(row, field):
+    """원장 필수 필드 — 부재를 raw KeyError가 아니라 원인·run_id로 알린다."""
+    if field not in row:
+        raise SystemExit(f"원장 run {row.get('run_id', '?')}: 필수 필드 '{field}'가 없다.")
+    return row[field]
+
+
+def _cost_of(row):
+    """(비용, 단위). 신규 `cost`+`cost_unit`과 레거시 `cost_usd`를 모두 읽는다.
+
+    비용은 예측구간 밴드에만 쓰이므로 부재해도 계수는 산출된다 — 다만 0으로
+    기록하는 것은 "공짜"라는 거짓 측정이라 허용하지 않는다(부재로 남긴다).
+    """
+    has_new, has_legacy = "cost" in row, "cost_usd" in row
+    if has_new and has_legacy:
+        raise SystemExit(
+            f"원장 run {row.get('run_id', '?')}: cost와 cost_usd가 함께 있다 — "
+            "둘 중 하나만 두라 (cost_usd는 레거시 별칭이다).")
+    if has_legacy:
+        return row["cost_usd"], units.USD
+    if has_new:
+        return row["cost"], row.get("cost_unit")
+    return None, row.get("cost_unit")
+
+def calibrate(ledger_path, runs_dir, include=None, min_runs=2, pricing=None):
     rows = _load_ledger(ledger_path)
     # 게이트 통과 run만 — 실패 run은 조기 종료로 비용이 과소해 계수를 오염시킨다.
     # 사후 재판정(측정 인프라 위양성)된 run은 gate-adjudications.json으로 구제.
@@ -83,10 +110,13 @@ def calibrate(ledger_path, runs_dir, include=None, min_runs=2):
             continue
         cnt["usable"] += 1
         turns, s0, cmax = _turn_stats(tr)
+        cost, cost_unit = _cost_of(r)
         per_run[r["run_id"]] = {"cell": key, "n": r["n"],
                                 "turns": turns, "s0": s0, "cmax": cmax,
-                                "out": r["output_tokens"], "cost": r["cost_usd"],
-                                "wall": r["wall_s"],
+                                "out": _req_field(r, "output_tokens"), "cost": cost,
+                                "cost_unit": cost_unit,
+                                "out_missing": bool(r.get("out_missing")),
+                                "wall": _req_field(r, "wall_s"),
                                 # 하네스 메타(계획 D2): 결측은 claude-code의 암묵 별칭
                                 # (이 저장소의 기존 원장은 전부 Claude Code 실측이다)
                                 "harness": r.get("harness") or "claude-code",
@@ -119,8 +149,29 @@ def calibrate(ledger_path, runs_dir, include=None, min_runs=2):
 
     # 산출에서 빠지는 셀은 사유와 함께 기록한다 — 무플래그 drop은 하류에서 원인 불명의
     # insufficient_calibration으로만 보인다 (2026-07-26 감사 #5).
+    pricing = pricing or PRICING
+    file_unit = pricing.get("unit", units.USD)
     skipped = {}
     for key, runs in groups.items():
+        seen_units = {r["cost_unit"] for r in runs if r["cost_unit"] is not None}
+        if len(seen_units) > 1:
+            ids = ", ".join(sorted(r_id for r_id, v in per_run.items()
+                                   if v["cell"] == key))
+            raise SystemExit(
+                f"셀 {key}에 서로 다른 cost_unit이 섞였다: {', '.join(sorted(seen_units))} "
+                f"(run: {ids}) — 크레딧과 달러의 합은 무의미하다. 단위별로 원장을 분리하라.")
+        cell_unit = next(iter(seen_units), None)
+        if cell_unit is not None and cell_unit != units.UNKNOWN and cell_unit != file_unit:
+            raise SystemExit(
+                f"셀 {key}의 cost_unit '{cell_unit}'이 가격표 단위 '{file_unit}'과 다르다 — "
+                "--pricing으로 같은 단위의 가격표를 지정하라.")
+        if cell_unit == units.CREDIT:
+            hs = sorted({r["harness"] for r in runs})
+            if len(hs) > 1:
+                raise SystemExit(
+                    f"셀 {key}에 서로 다른 harness가 섞였다: {', '.join(hs)} — "
+                    "크레딧 하네스는 오버헤드 차이가 커(kirocrew는 kiro-cli 직접 대비 "
+                    "2.2~2.5배) 혼합 계수가 조용히 틀린다. 하네스별로 분리하라.")
         if len(runs) < min_runs:
             m = dropped.get(key, {}).get("missing_transcript", 0)
             extra = f", missing_transcript={m}" if m else ""
@@ -141,17 +192,23 @@ def calibrate(ledger_path, runs_dir, include=None, min_runs=2):
         # 필드가 있는 run이 하나라도 근사면 셀도 근사로 표시한다. 필드가 전무한
         # 기존 원장에서는 키를 만들지 않아 동봉 번들이 바이트 불변으로 유지된다.
         oa = [x["out_approx"] for x in runs if x.get("out_approx") is not None]
+        # 출력 미측정은 하나라도 있으면 셀 전체가 과소추정된다 — any 집계.
+        om = any(x["out_missing"] for x in runs)
         cells[key] = {
             "S0": s0, "delta_env": d_env, "delta_ep": d_ep,
             "tau_env": t_env, "tau_ep": t_ep, "out_env": o_env, "out_ep": o_ep,
             "latency_s_per_turn": med([r["wall"] / max(r["turns"], 1) for r in runs]),
-            "measured_costs": sorted(round(r["cost"], 2) for r in runs if r["n"] == max_n),
+            "measured_costs": sorted(units.round_money(r["cost"], file_unit)
+                                     for r in runs
+                                     if r["n"] == max_n and r["cost"] is not None),
             # env_split_approx: 과거 단일-N 근사 경로의 흔적 — 현재는 항상 2점
             # fit이므로 False 고정 (동봉 파일 스키마 안정성 위해 필드 유지).
             "n_runs": len(runs), "env_split_approx": False,
         }
         if oa:
             cells[key]["out_approx"] = any(oa)
+        if om:            # 조건부 키 — 기존 번들 바이트 불변 유지
+            cells[key]["out_missing"] = True
     # 하네스 혼합 검출(계획 D2): 같은 셀에 서로 다른 하네스의 run이 섞이면 계수가
     # 오염된다 (계수는 하네스의 함수 — S0·τ·out_env가 하네스에 지배됨).
     harness_mixed = {}
@@ -167,11 +224,102 @@ def calibrate(ledger_path, runs_dir, include=None, min_runs=2):
             continue
         parts = [f"{k}={v}" for k, v in cnt.items() if k != "usable" and v]
         skipped[key] = f"no_usable_runs({', '.join(parts)})"
-    out = {"version": "kn-cal-1", "source": str(ledger_path), "pricing": PRICING,
+    out = {"version": "kn-cal-1", "source": str(ledger_path), "pricing": pricing,
            "alpha_default": 0.5, "cells": cells, "skipped_cells": skipped}
     if harness_mixed:   # 비어 있으면 키를 만들지 않는다 — 동봉 번들 바이트 불변 유지
         out["harness_mixed"] = harness_mixed
     return out
+
+
+
+def _ols(xs, ys):
+    """수동 최소자승 — statistics.linear_regression은 3.10+라 쓰지 않는다.
+
+    반환 (기울기, 절편, R²). 설명변수 분산이 0이면 None.
+    """
+    n = len(xs)
+    mx, my = sum(xs) / n, sum(ys) / n
+    sxx = sum((x - mx) ** 2 for x in xs)
+    if sxx == 0:
+        return None
+    b = sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / sxx
+    a = my - b * mx
+    sst = sum((y - my) ** 2 for y in ys)
+    ssr = sum((y - (a + b * x)) ** 2 for x, y in zip(xs, ys))
+    return b, a, (1 - ssr / sst) if sst else 1.0
+
+
+def _corr(xs, ys):
+    n = len(xs)
+    mx, my = sum(xs) / n, sum(ys) / n
+    den = (sum((x - mx) ** 2 for x in xs) * sum((y - my) ** 2 for y in ys)) ** 0.5
+    return (sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / den) if den else 0.0
+
+
+def check_pricing(runs_dir, pricing_spec=None, min_samples=4, tol=0.25):
+    """turns.json들로 단가를 회귀해 가격표와 대조한다 (진단 전용).
+
+    정밀 추정이 목적이 아니라 **동봉 계수 대비 이탈 탐지**가 목적이다 — 컨텍스트와
+    출력이 함께 자라면 단변량 분해가 q_out 효과를 q_in에 흡수하므로, 상관계수를
+    함께 출력하고 높으면 신뢰도 경고를 낸다.
+    """
+    turns, skipped = [], 0
+    for d in sorted(Path(runs_dir).iterdir()):
+        f = d / "turns.json"
+        if not f.is_file():
+            skipped += 1
+            continue
+        try:
+            turns += json.loads(f.read_text(encoding="utf-8"))
+        except (ValueError, OSError):
+            skipped += 1
+    print(f"진단: turns.json {len(turns)}턴 수집, run 디렉터리 {skipped}건 건너뜀 "
+          "(정밀 추정이 아니라 동봉 가격표 대비 이탈 탐지가 목적이다)")
+    if not turns:
+        print("경고: 회귀할 턴이 없다 — kn-kiro-acp로 파일럿을 실행하라.")
+        return
+    pricing = units.load_pricing(pricing_spec or "kiro-credit")
+    model_entry = next((v for k, v in pricing.items()
+                        if isinstance(v, dict)
+                        and isinstance(v.get("input"), (int, float))
+                        and not isinstance(v.get("input"), bool)), None)
+    if model_entry is None:
+        raise SystemExit("가격표에 수치 단가를 가진 모델 항목이 없다.")
+    ref_in = model_entry["input"] * model_entry.get(
+        "cache_read_mult", pricing.get("cache_read_mult", 1.0)) / 1e6
+    ref_out = model_entry["output"] / 1e6
+
+    outs = sorted(t.get("out_tokens", 0) for t in turns)
+    med_out = outs[len(outs) // 2]
+    lean = [t for t in turns if t.get("out_tokens", 0) <= med_out]
+    if len(lean) < min_samples:
+        print(f"q_in: 산출 생략 — 표본 {len(lean)}건 < {min_samples}건")
+        return
+    fit = _ols([t["ctx_tokens"] for t in lean], [t["credits"] for t in lean])
+    if fit is None:
+        print("q_in: 산출 생략 — ctx_tokens 분산이 0")
+        return
+    q_in, intercept, r2 = fit
+    dev = (q_in - ref_in) / ref_in if ref_in else 0.0
+    print(f"q_in = {q_in:.3e} cr/token (절편 {intercept:+.4f}, R² {r2:.5f}, "
+          f"n={len(lean)}) — 동봉 {ref_in:.3e} 대비 {dev:+.1%}")
+    if abs(dev) > tol:
+        print(f"경고: 동봉 가격표와 {abs(dev):.0%} 차이 — 자기 워크로드의 값으로 "
+              "--pricing을 만들어 쓰라 (계수는 작업 조건의 함수다).")
+
+    r = _corr([t["ctx_tokens"] for t in turns], [t.get("out_tokens", 0) for t in turns])
+    resid = [(t.get("out_tokens", 0), t["credits"] - (intercept + q_in * t["ctx_tokens"]))
+             for t in turns]
+    fit_out = _ols([x for x, _ in resid], [y for _, y in resid]) if len(resid) >= min_samples else None
+    if fit_out is None:
+        print("q_out: 산출 생략 — 표본 부족 또는 out_tokens 분산이 0")
+    else:
+        q_out = fit_out[0]
+        dev_out = (q_out - ref_out) / ref_out if ref_out else 0.0
+        print(f"q_out = {q_out:.3e} cr/token — 동봉 {ref_out:.3e} 대비 {dev_out:+.1%} "
+              f"(corr(ctx,out)={r:+.2f})")
+        if abs(r) > 0.8:
+            print("경고: ctx와 out이 함께 자라 분해 신뢰도가 낮다 — q_out 편향 가능.")
 
 
 def main(argv=None):
@@ -181,11 +329,21 @@ def main(argv=None):
     깨졌고, 패키지 설치본에서는 애초에 성립하지 않는다.
     """
     ap = argparse.ArgumentParser(description="실측 원장에서 kn-estimator 캘리브레이션 산출")
-    ap.add_argument("--ledger", type=Path, required=True, help="run_ledger.jsonl 경로")
-    ap.add_argument("--runs", type=Path, required=True, help="runs/ 디렉토리 (run_id/transcript.jsonl)")
+    ap.add_argument("--ledger", type=Path, help="run_ledger.jsonl 경로 (--check-pricing이면 불필요)")
+    ap.add_argument("--runs", type=Path, help="runs/ 디렉토리 (run_id/transcript.jsonl)")
     ap.add_argument("--out", type=Path, help="출력 경로 (생략 시 stdout)")
+    ap.add_argument("--pricing", help="가격표 파일 경로 또는 동봉 이름(kiro-credit). "
+                                      "생략 시 Anthropic 리스트가(USD)")
+    ap.add_argument("--check-pricing", metavar="RUNS_DIR",
+                    help="turns.json들로 단가를 회귀해 동봉 가격표와 대조 (진단 전용, "
+                         "파일 미변경)")
     args = ap.parse_args(argv)
-    cal = calibrate(args.ledger, args.runs)
+    if args.check_pricing:
+        return check_pricing(args.check_pricing, args.pricing)
+    if not args.ledger or not args.runs:
+        raise SystemExit("--ledger와 --runs가 필요하다 (진단만 하려면 --check-pricing).")
+    pricing = units.load_pricing(args.pricing) if args.pricing else None
+    cal = calibrate(args.ledger, args.runs, pricing=pricing)
     if not cal["cells"]:
         # 조용한 실패 금지 — cells가 비면 파이프라인이 성공으로 오인하고, 그 파일을
         # 물린 kn-estimate만 뒤늦게 죽는다.
