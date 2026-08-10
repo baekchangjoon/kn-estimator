@@ -231,8 +231,8 @@ def _outlier_message(sls, noun):
             "과소추정 위험이 있어 별도 라벨로 분리 측정을 권장합니다.")
 
 
-def _build_report(args, ctx):
-    """리포트 줄 목록을 만든다 — 문자열은 원문 그대로다(골든 바이트 불변)."""
+def _report_head(args, ctx):
+    """리포트 머리말 — 소스(스캐너/범용)별 대상·N·w 줄."""
     (cal, p, n, unit, noun, noun_short, generic, src_label, meta, uniform_w,
      w_source, tertiles, ws, unresolved, interval, k_star, curve, controllers,
      matrix, outlier_msg, unit_notes, sls, w_soft) = ctx
@@ -262,6 +262,15 @@ def _build_report(args, ctx):
             f"- 대상: `{args.project_root}`",
             f"- **N = {n}** 엔드포인트 (미해결 슬라이스 {unresolved}건 = {unresolved/n:.0%} — 중앙값 prior 적용)",
             f"- w 분포: p33={tertiles[0]:,} / p66={tertiles[1]:,} / max={ws[-1]:,} tokens (상대 비교용)"]
+    return lines
+
+
+def _report_plan(args, ctx):
+    """이상치·단위 캐비앗·권장 플랜·셀 매트릭스."""
+    (cal, p, n, unit, noun, noun_short, generic, src_label, meta, uniform_w,
+     w_source, tertiles, ws, unresolved, interval, k_star, curve, controllers,
+     matrix, outlier_msg, unit_notes, sls, w_soft) = ctx
+    lines = []
     if outlier_msg:
         lines.append(f"> {outlier_msg}")
     lines += unit_notes
@@ -298,6 +307,15 @@ def _build_report(args, ctx):
                   "> ⚠ haiku 최저가에는 **검증 통과율 리스크**가 따른다 — 캠페인 실측에서"
                   " 소형 프로젝트 게이트 전멸 사례(petclinic template/haiku 0/6)가 있었다."
                   " 금액만으로 선택하지 말 것 (docs/GUIDE.md §4.3)."]
+    return lines
+
+
+def _report_sections(args, ctx):
+    """그룹 단위·w 상위 10·한계 고지 — 소스별로 갈린다."""
+    (cal, p, n, unit, noun, noun_short, generic, src_label, meta, uniform_w,
+     w_source, tertiles, ws, unresolved, interval, k_star, curve, controllers,
+     matrix, outlier_msg, unit_notes, sls, w_soft) = ctx
+    lines = []
     if generic:
         if controllers:
             lines += ["", "## 그룹 단위", "",
@@ -354,6 +372,19 @@ def _build_report(args, ctx):
                   f"- 캘리브레이션 버전: {cal['version']} (N=8 관측 기반 — 대규모 N 외삽 미검증).",
                   _LIM_UNCAL]
     return lines
+
+
+def _build_report(args, ctx):
+    """리포트 줄 목록을 만든다 — 문자열은 원문 그대로다(골든 바이트 불변)."""
+    (cal, p, n, unit, noun, noun_short, generic, src_label, meta, uniform_w,
+     w_source, tertiles, ws, unresolved, interval, k_star, curve, controllers,
+     matrix, outlier_msg, unit_notes, sls, w_soft) = ctx
+    lines = _report_head(args, ctx)
+    lines += _report_plan(args, ctx)
+    lines += _report_sections(args, ctx)
+    return lines
+
+
 
 
 def _print_groups(args, p, unit, interval, src_label, generic):

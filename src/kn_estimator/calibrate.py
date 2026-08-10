@@ -183,6 +183,46 @@ def _cell_from(runs, two_point_fit, med, file_unit):
     return cell
 
 
+
+def _med(vals):
+    return statistics.median(vals) if vals else None
+
+
+def _two_point(runs):
+    """크기가 다른 N 2점으로 env/ep를 분해한다. 단일 N이면 None."""
+    by_n = {}
+    for r in runs:
+        by_n.setdefault(r["n"], []).append(r)
+    if len(by_n) < 2:
+        return None
+    (n1, g1), (n2, g2) = sorted(by_n.items())[:2]
+
+    def fit(field, s0_adjust=False):
+        v1 = _med([g[field] - (g["s0"] if s0_adjust else 0) for g in g1])
+        v2 = _med([g[field] - (g["s0"] if s0_adjust else 0) for g in g2])
+        ep = (v2 - v1) / (n2 - n1)
+        env = v1 - ep * n1
+        return max(env, 0), max(ep, 1)
+
+    d_env, d_ep = fit("cmax", s0_adjust=True)
+    t_env, t_ep = fit("turns")
+    o_env, o_ep = fit("out")
+    return d_env, d_ep, t_env, t_ep, o_env, o_ep
+
+
+def _cell_or_reason(runs, dropped_counts, min_runs, file_unit):
+    """(셀 dict, None) 또는 (None, 제외 사유)."""
+    if len(runs) < min_runs:
+        m = dropped_counts.get("missing_transcript", 0)
+        extra = f", missing_transcript={m}" if m else ""
+        return None, f"insufficient_runs({len(runs)}<{min_runs}{extra})"
+    tp = _two_point(runs)
+    if tp is None:
+        # env/ep 분해는 크기가 다른 N 2점이 필요하다 — 단일 N 셀은 산출 불가
+        return None, "single_n(크기가 다른 N 2점 필요)"
+    return _cell_from(runs, tp, _med, file_unit), None
+
+
 def calibrate(ledger_path, runs_dir, include=None, min_runs=2, pricing=None):
     rows = _load_ledger(ledger_path)
     # 게이트 통과 run만 — 실패 run은 조기 종료로 비용이 과소해 계수를 오염시킨다.
@@ -192,50 +232,22 @@ def calibrate(ledger_path, runs_dir, include=None, min_runs=2, pricing=None):
     adj_path = Path(ledger_path).parent / "gate-adjudications.json"
     adjudicated = set(json.loads(adj_path.read_text())["adjudicated_pass"]) if adj_path.exists() else set()
     per_run, dropped = _collect_runs(rows, runs_dir, include, adjudicated)
-    cells = {}
     groups = {}
     for v in per_run.values():
         groups.setdefault(v["cell"], []).append(v)
-
-    def med(vals):
-        return statistics.median(vals) if vals else None
-
-    def two_point(runs):
-        by_n = {}
-        for r in runs:
-            by_n.setdefault(r["n"], []).append(r)
-        if len(by_n) < 2:
-            return None
-        (n1, g1), (n2, g2) = sorted(by_n.items())[:2]
-        def fit(field, s0_adjust=False):
-            v1 = med([g[field] - (g["s0"] if s0_adjust else 0) for g in g1])
-            v2 = med([g[field] - (g["s0"] if s0_adjust else 0) for g in g2])
-            ep = (v2 - v1) / (n2 - n1)
-            env = v1 - ep * n1
-            return max(env, 0), max(ep, 1)
-        d_env, d_ep = fit("cmax", s0_adjust=True)
-        t_env, t_ep = fit("turns")
-        o_env, o_ep = fit("out")
-        return d_env, d_ep, t_env, t_ep, o_env, o_ep
 
     # 산출에서 빠지는 셀은 사유와 함께 기록한다 — 무플래그 drop은 하류에서 원인 불명의
     # insufficient_calibration으로만 보인다 (2026-07-26 감사 #5).
     pricing = pricing or PRICING
     file_unit = pricing.get("unit", units.USD)
-    skipped = {}
+    cells, skipped = {}, {}
     for key, runs in groups.items():
         cell_unit = _check_cell_units(key, runs, per_run, file_unit)
-        if len(runs) < min_runs:
-            m = dropped.get(key, {}).get("missing_transcript", 0)
-            extra = f", missing_transcript={m}" if m else ""
-            skipped[key] = f"insufficient_runs({len(runs)}<{min_runs}{extra})"
+        cell, why = _cell_or_reason(runs, dropped.get(key, {}), min_runs, file_unit)
+        if cell is None:
+            skipped[key] = why
             continue
-        tp = two_point(runs)
-        if tp is None:
-            # env/ep 분해는 크기가 다른 N 2점이 필요하다 — 단일 N 셀은 산출 불가
-            skipped[key] = "single_n(크기가 다른 N 2점 필요)"
-            continue
-        cells[key] = _cell_from(runs, tp, med, file_unit)
+        cells[key] = cell
         if cell_unit == units.UNKNOWN:
             # 과금 모드를 판정하지 못한 run이다 — 하류가 금액을 렌더하지 않도록
             # 표시한다(키 부재는 레거시 USD를 뜻하므로 명시값으로 남긴다).
