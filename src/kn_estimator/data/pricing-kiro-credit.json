@@ -2,7 +2,7 @@
  "unit": "credit",
  "source": "research/kiro-credit-2026-08-10/FINDINGS.md — kiro-cli 2.16.2, plan_credit(구독 크레딧), 컨텍스트 5K~171K(창 200K의 2.5%~85%), 턴마다 신규 텍스트 주입 조건. 다른 워크로드로의 외삽은 미검증 — kn-calibrate --check-pricing으로 자기 파일럿에서 재확인하라.",
  "confidence": {
-  "input": "high — 독립 4회 실행 R²>=0.9999, 5K~171K 구간에서 기울기 1.1% 이내 일치(실측 평균 1.56e-05, 표값 1.55e-05은 그 안)",
+  "input": "high — 독립 4회 실행 R²>=0.9999, 5K~171K 구간에서 기울기 1.2% 이내 일치(실측 평균 1.56e-05, 표값 1.55e-05은 그 안)",
   "output": "low — 단일 대비·무반복, 수십% 오차 가능"
  },
  "cache_read_mult": 1.0,

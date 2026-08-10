@@ -31,16 +31,29 @@ def load(path):
             if r.get("credits") is not None and r.get("ctx_tokens")]
 
 
+def split_compaction(rows):
+    """압축(컨텍스트 감소) 지점 이후를 떼어낸다.
+
+    압축 턴은 같은 성장 과정의 점이 아니므로 회귀에 넣으면 안 된다. 구간 기울기
+    출력에서는 관측 자체가 의미 있으니 남긴다."""
+    for i, (prev, cur) in enumerate(zip(rows, rows[1:]), start=1):
+        if cur["ctx_tokens"] < prev["ctx_tokens"]:
+            return rows[:i], rows[i:]
+    return rows, []
+
+
 def report(path):
     rows = load(path)
     if not rows:
         print(f"{path}: 사용 가능한 점 없음")
         return None
-    xs = [r["ctx_tokens"] for r in rows]
-    ys = [r["credits"] for r in rows]
+    grown, after = split_compaction(rows)
+    xs = [r["ctx_tokens"] for r in grown]
+    ys = [r["credits"] for r in grown]
     fit = ols(xs, ys)
     print(f"\n=== {path} ===")
-    print(f"점 {len(rows)}개, 컨텍스트 {min(xs):,} ~ {max(xs):,} 토큰")
+    print(f"점 {len(grown)}개, 컨텍스트 {min(xs):,} ~ {max(xs):,} 토큰"
+          + (f"  (압축 이후 {len(after)}개 점은 회귀에서 제외)" if after else ""))
     if fit:
         b, a, r2 = fit
         print(f"credits = {a:.6f} + {b:.6e} × ctx_tokens   (R² = {r2:.6f})")

@@ -14,10 +14,11 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from multiturn import Acp, PV, CAPS  # noqa: E402
 
 CONTEXT_WINDOW = 200_000
-# 컨텍스트가 창에 닿으면 압축(compaction)이 끼어들어 선형성 검증이 무의미해진다.
-# 그 전에 멈춘다.
-CTX_PCT_ABORT = 92.0
-TOKENS_PER_LINE = 10  # 실험 2·3에서 관측된 환산비 (300줄 ≈ 3,000토큰)
+# 컨텍스트가 창을 넘기려 하면 압축(compaction)이 끼어들어 그 턴은 선형성 검증에
+# 쓸 수 없다. 사후 확인으로는 막을 수 없으므로(넘긴 뒤에야 알게 된다) **다음 턴의
+# 컨텍스트를 직전 증분으로 예측해** 보내기 전에 멈춘다.
+CTX_PCT_ABORT = 95.0
+TOKENS_PER_LINE = 4.2  # 실측 환산비 (600줄 ≈ 2,540토큰 / 3,500줄 ≈ 14,725토큰)
 
 
 def filler(turn, lines):
@@ -47,11 +48,17 @@ def run(n_turns, lines, out_path):
     fr = a.pump(i)
     sid = [m for m in fr if m.get("id") == i][-1]["result"]["sessionId"]
 
-    print(f"session={sid} lines/turn={lines} (~{lines * TOKENS_PER_LINE:,} tok)")
+    print(f"session={sid} lines/turn={lines} (~{round(lines * TOKENS_PER_LINE):,} tok)")
     print("turn\tctx_tok\tctx_pct\tcredits\td_credits\td_ctx\tslope\twall_ms")
-    rows, prev_cr, prev_tok = [], None, None
+    rows, prev_cr, prev_tok, last_growth = [], None, None, None
     try:
         for t in range(1, n_turns + 1):
+            # 보내기 전에 예측한다 — 압축은 넘긴 뒤에 알게 되므로 사후 검사로는 못 막는다.
+            if prev_tok is not None and last_growth:
+                projected = prev_tok + last_growth
+                if projected >= CONTEXT_WINDOW * CTX_PCT_ABORT / 100:
+                    print(f"  ⚠ 다음 턴 예상 컨텍스트 {projected:,} — 압축 전에 중단")
+                    break
             prompt = (f"{filler(t, lines)}\n\n"
                       f"Turn {t}: ignore the lines above. Reply with exactly: OK{t}")
             i = a.send("session/prompt",
@@ -69,6 +76,10 @@ def run(n_turns, lines, out_path):
             d_tok = None if (tok is None or prev_tok is None) else tok - prev_tok
             slope = (round(d_cr / d_tok, 9)
                      if (d_cr is not None and d_tok) else None)
+            if d_tok and d_tok > 0:
+                last_growth = d_tok
+            elif tok is not None and prev_tok is None:
+                last_growth = tok  # 첫 턴 = 시스템 프롬프트 + 주입분
             prev_cr, prev_tok = cr, tok
 
             rows.append({"turn": t, "credits": cr, "ctx_pct": pct, "ctx_tokens": tok,
@@ -79,8 +90,9 @@ def run(n_turns, lines, out_path):
             if cr is None:
                 print("  ⚠ metering 미수신 — 중단")
                 break
-            if pct is not None and pct >= CTX_PCT_ABORT:
-                print(f"  ⚠ 컨텍스트 {pct:.1f}% — 압축 개입 전에 중단")
+            if d_tok is not None and d_tok < 0:
+                print(f"  ⚠ 컨텍스트가 줄었다({-d_tok:,}) — 압축 발동, 이후 턴은 "
+                      "선형성 검증에 못 쓴다")
                 break
     finally:
         # 실패·중단 경로에서도 부분 결과를 남기고 프로세스를 회수한다.
