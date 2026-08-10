@@ -1,0 +1,52 @@
+[
+ {
+  "turn": 1,
+  "credits": 0.2836484351575456,
+  "ctx_pct": 8.620599746704102,
+  "ctx_tokens": 17241,
+  "d_credits": null,
+  "d_ctx_tokens": null,
+  "segment_slope": null,
+  "wall_ms": 7488
+ },
+ {
+  "turn": 2,
+  "credits": 0.5112873941956882,
+  "ctx_pct": 15.984800338745117,
+  "ctx_tokens": 31970,
+  "d_credits": 0.227639,
+  "d_ctx_tokens": 14729,
+  "segment_slope": 1.5455e-05,
+  "wall_ms": 7131
+ },
+ {
+  "turn": 3,
+  "credits": 0.7424430200663349,
+  "ctx_pct": 23.34819984436035,
+  "ctx_tokens": 46696,
+  "d_credits": 0.231156,
+  "d_ctx_tokens": 14726,
+  "segment_slope": 1.5697e-05,
+  "wall_ms": 6760
+ },
+ {
+  "turn": 4,
+  "credits": 0.970700947429519,
+  "ctx_pct": 30.708200454711914,
+  "ctx_tokens": 61416,
+  "d_credits": 0.228258,
+  "d_ctx_tokens": 14720,
+  "segment_slope": 1.5507e-05,
+  "wall_ms": 7315
+ },
+ {
+  "turn": 5,
+  "credits": 1.202718558872305,
+  "ctx_pct": 38.068302154541016,
+  "ctx_tokens": 76137,
+  "d_credits": 0.232018,
+  "d_ctx_tokens": 14721,
+  "segment_slope": 1.5761e-05,
+  "wall_ms": 6441
+ }
+]
