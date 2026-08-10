@@ -95,7 +95,7 @@ def _credit_cal(tmp_path, out_missing=False):
     from kn_estimator import calibrate
     led, runs = tmp_path / "led.jsonl", tmp_path / "runs"
     rows = []
-    for n, cost in ((1, 0.0294), (4, 0.2100)):
+    for n, cost in ((1, 0.0294), (4, 0.2107)):
         for rep in (1, 2):
             rid = f"r{n}_{rep}"
             rows.append(dict(_credit_run(rid, n, cost),
@@ -692,8 +692,10 @@ def test_req016_docs_synced():
 
 def test_req017_credit_precision(tmp_path):
     cal = json.loads(_credit_cal(tmp_path).read_text())
+    # measured_costs는 셀의 최대 N 지점 run에서 취한다 — 4자리가 보존돼야
+    # usd 반올림(0.21)으로 뭉개지지 않는다.
     costs = next(iter(cal["cells"].values()))["measured_costs"]
-    assert any(abs(c - 0.0294) < 1e-9 for c in costs), costs
+    assert all(abs(c - 0.2107) < 1e-9 for c in costs), costs
 
 
 def test_req017_usd_precision_unchanged(tmp_path, capsys):
