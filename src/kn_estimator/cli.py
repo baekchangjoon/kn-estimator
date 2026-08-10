@@ -186,131 +186,17 @@ def build_matrix(sls, cal, w_hard, w_soft, parallel=False):   # 인자 순서 = 
     return matrix
 
 
-def main():
-    ap = argparse.ArgumentParser(
-        description="대상 목록(스캐너 자동 또는 --targets/--n) → 테스트·분석 등 "
-                    "반복 작업의 비용/청크 플랜 예측 (LLM 호출 없음)")
-    ap.add_argument("project_root", nargs="?",
-                    help="스캔할 Spring 프로젝트 루트 디렉토리 (생략 시 --targets/--n 필요)")
-    ap.add_argument("--targets",
-                    help="대상 목록 파일 또는 '-'(stdin, 텍스트 전용). 한 줄에 대상 "
-                         "하나; .json 확장자면 [{id, w?, group?}] 정밀형")
-    ap.add_argument("--n", type=int,
-                    help="목록 없이 개수만 — 균일 w의 합성 대상 N개")
-    ap.add_argument("--label", default="template",
-                    help="작업 라벨 — 캘리브레이션 셀 이름의 앞 절반 (자유 문자열; "
-                         "동봉 캘리브레이션의 라벨: template|flat)")
-    ap.add_argument("--model", default="sonnet",
-                    help="대상 모델 (기본 sonnet; 자유 문자열 — 가격표에 있는 키여야 "
-                         "한다. 미캘리브레이션 셀은 수치 미제공)")
-    ap.add_argument("--pricing",
-                    help="가격표 파일 경로 또는 동봉 이름(kiro-credit) — 지정 시 "
-                         "캘리브레이션의 pricing을 덮어쓴다")
-    ap.add_argument("--calibration",
-                    help="캘리브레이션 파일 경로 또는 동봉 번들 이름 "
-                         "(auth-user[기본]|petclinic|community)")
-    ap.add_argument("--w-soft", type=int, default=plan_mod.W_SOFT_DEFAULT,
-                    help=f"품질 정책 벽 (기본 {plan_mod.W_SOFT_DEFAULT:,}; 유효 W_hard로 캡)")
-    ap.add_argument("--w-hard", type=int, default=plan_mod.W_HARD_DEFAULT,
-                    help=f"모델 상한 벽 (기본 {plan_mod.W_HARD_DEFAULT:,}; 모델 윈도우×0.9로 캡)")
-    ap.add_argument("--conservative", action="store_true", help="W_soft=250K 보수 프리셋")
-    ap.add_argument("--parallel", action="store_true",
-                    help="청크 병렬 실행 가정 (벽시계=max, cache_write 5% 할증)")
-    ap.add_argument("--groups", action="store_true",
-                    help="비용 최적 생성 묶음을 '그룹N(대상, …)' 형태로 출력")
-    ap.add_argument("--out-dir", default=".kn",
-                    help="산출물 디렉토리 (기본 .kn — 프로젝트 루트/cwd 기준 상대 또는 절대 경로)")
-    args = ap.parse_args()
-    sources = [x for x in (args.project_root, args.targets, args.n) if x is not None]
-    if len(sources) != 1:
-        raise SystemExit("입력 소스는 정확히 하나여야 한다 — <project_root> | "
-                         "--targets <파일|-> | --n <개수> 중 하나를 지정하라.")
-    if args.n is not None and args.n <= 0:
-        raise SystemExit(f"--n 은 양수여야 한다 (받은 값: {args.n})")
-    if args.w_soft <= 0 or args.w_hard <= 0:
-        raise SystemExit("--w-soft/--w-hard 는 양수여야 한다 "
-                         f"(받은 값: w_soft={args.w_soft}, w_hard={args.w_hard})")
-    if "/" in args.label:
-        raise SystemExit(f"라벨에 '/'를 쓸 수 없다 ('{args.label}') — "
-                         "셀 키가 <label>/<model> 형식이라 구분자와 충돌한다.")
-    w_soft = 250_000 if args.conservative else args.w_soft
 
-    cal = load_calibration(args.calibration)
-    if args.pricing:
-        cal = {**cal, "pricing": units.load_pricing(args.pricing)}
-    unit = units.unit_of(cal)
-    if not _is_priced_model(cal["pricing"].get(args.model)):
-        keys = sorted(k for k, v in cal["pricing"].items() if _is_priced_model(v))
-        raise SystemExit(f"가격표에 모델 '{args.model}'이 없다 — 가용: {', '.join(keys)}")
-
-    generic = args.project_root is None
-    noun = "대상" if generic else "엔드포인트"
-    noun_short = "대상" if generic else "EP"
-    if generic:
-        # 배타 검증과 같은 술어(is not None) — truthiness로 고르면 --targets ""가
-        # n_targets(None)로 새어 TypeError가 난다.
-        meta = (targets_mod.parse_targets(args.targets) if args.targets is not None
-                else targets_mod.n_targets(args.n))
-        sls, n = meta["slices"], meta["n"]
-        w_source, src_label = meta["w_source"], meta["source_label"]
-        unresolved = 0
-    else:
-        root = Path(args.project_root)
-        if not root.is_dir():
-            raise SystemExit(f"프로젝트 경로가 없거나 디렉토리가 아니다: {root}")
-        eps = scan.inventory(args.project_root)
-        if not eps:
-            print("No JSON endpoints found."); sys.exit(1)
-        sls = scan.build_slices(args.project_root, eps)
-        n = len(sls)
-        w_source, src_label = "file", args.project_root
-        unresolved = sum(1 for s in sls if s["unresolved"])
-    ws = sorted(s["w_tokens"] for s in sls)
-    tertiles = ws[n // 3], ws[2 * n // 3]
-    uniform_w = generic and w_source == "uniform"
-    if n > 5_000:
-        # FFD×W_target 그리드×매트릭스 셀 반복이 준2차라 N=3만에 ~20초, 10만이면
-        # 수 분 — 침묵 대신 예고한다 (실측 2026-07-28 리뷰).
-        print(f"경고: N={n:,} — 대상이 많아 플랜 탐색이 수 분 걸릴 수 있습니다.",
-              file=sys.stderr)
-
-    # 선택 셀의 유효 벽 = build_plan이 실제로 쓰는 값 (모델 윈도우 캡 반영).
-    # 경고·K*·보고서가 이 값을 공유해야 한다 — 요청값을 그대로 쓰면 haiku에
-    # soft 벽이 hard 벽보다 큰 자기모순 보고서가 나온다.
-    eff_soft = min(w_soft, args.w_hard, plan_mod.model_w_hard(args.model, cal))
-
-    warn = _env_wall_warning(cal, args.label, args.model, eff_soft, noun_short)
-    if warn:
-        print(warn)
-
-    p = plan_mod.build_plan(sls, cal, label=args.label, mdl=args.model,
-                            w_hard=args.w_hard, w_soft=w_soft, parallel=args.parallel)
-    if p.get("status"):
-        why = (cal.get("skipped_cells") or {}).get(f"{args.label}/{args.model}")
-        if p["status"] == "insufficient_calibration" and not why:
-            # 원장에 등장하지 않던 셀 — 스킵 사유조차 없다. 빈 메시지로 죽지
-            # 않고 미측정 사실과 가용 셀을 알린다.
-            why = (f"동봉 캘리브레이션 미측정 셀 — 가용: {', '.join(sorted(cal['cells']))}")
-        print(f"{p['status']}: {p.get('reason') or why or ''}")
-        sys.exit(1)
-
-    interval = _plan_interval(cal, args.label, args.model, sls, p, p["w_soft"],
-                              parallel=args.parallel)
-    k_star = plan_mod.k_stars(cal, args.label, args.model, p["w_soft"])
-    curve = plan_mod.cost_coefficients(cal, args.label, args.model)
-
-    cell_meta = cal["cells"].get(f"{args.label}/{args.model}") or {}
-    if cell_meta.get("cost_unit") == units.UNKNOWN:
-        # 단위를 모르면 금액은 의미가 없다 — 숫자를 보여주는 대신 사유를 남긴다.
-        unit = units.UNKNOWN
-    unit_notes = []
+def _unit_notes(unit, cell_meta):
+    """(리포트 캐비앗 줄 목록, 출력 미측정 경고 문자열|None)."""
+    notes = []
     if unit == units.UNKNOWN:
-        unit_notes.append(
+        notes.append(
             "> ⚠ 이 셀의 과금 단위를 판정하지 못했다(model_info.rate_unit 부재) — "
             "금액은 생략한다. `kn-kiro --cost-unit {credit,usd}`로 단위를 지정해 "
             "원장을 다시 만들라.")
     if unit != units.USD:
-        unit_notes.append(
+        notes.append(
             f"> ⚠ {units.unit_noun(unit)}는 플랜 티어에 따라 달러 가치가 다르므로 "
             "환산하지 않는다. 가격표 신뢰도는 항목마다 다르다 — 출력 단가는 "
             "단일 대비·무반복 측정이라 신뢰도가 낮다 "
@@ -321,63 +207,35 @@ def main():
                            "출력 단가가 0으로 적합돼 실제보다 **과소추정**된다. "
                            "정밀 측정이 필요하면 kn-kiro-acp 라이브 러너로 파일럿을 "
                            "다시 돌리라.")
-        unit_notes.append("> " + out_missing_msg)
+        notes.append("> " + out_missing_msg)
+    return notes, out_missing_msg
 
-    # 공통 이상치 감지 (모든 앞단): 강제 단독 배치 없이 경고·권고만 — 고정비 중복
-    # 역효과가 있고 δ̂-FFD가 초과 항목을 자연 격리한다. '파일럿' 단어 금지
-    # (test_pilot_notice의 "--calibration 명시 시 '파일럿' 없음" 불변식과 충돌).
-    outlier_msg = None
+
+def _outlier_message(sls, noun):
+    """공통 이상치 경고 — 강제 단독 배치 없이 고지만 한다.
+
+    고정비 중복 역효과가 있고 δ̂-FFD가 초과 항목을 자연 격리하기 때문이다.
+    문구에 '파일럿'을 쓰지 않는다 — test_pilot_notice의 "--calibration 명시 시
+    '파일럿' 없음" 불변식과 충돌한다.
+    """
     outs = targets_mod.outliers(sls)
-    if outs:
-        med = statistics.median(s["w_tokens"] for s in sls)
-        listing = ", ".join(
-            f"{_display(s)} (w={s['w_tokens']:,.0f}, {s['w_tokens'] / med:.0f}배)"
-            for s in outs[:5])
-        more = f" 외 {len(outs) - 5}건" if len(outs) > 5 else ""
-        outlier_msg = (f"⚠ 이상치 {len(outs)}건: {listing}{more} — 이 {noun}들은 "
-                       "나머지와 크기가 이질적입니다 — 현재 셀 계수로의 외삽은 "
-                       "과소추정 위험이 있어 별도 라벨로 분리 측정을 권장합니다.")
+    if not outs:
+        return None
+    med = statistics.median(s["w_tokens"] for s in sls)
+    listing = ", ".join(
+        f"{_display(s)} (w={s['w_tokens']:,.0f}, {s['w_tokens'] / med:.0f}배)"
+        for s in outs[:5])
+    more = f" 외 {len(outs) - 5}건" if len(outs) > 5 else ""
+    return (f"⚠ 이상치 {len(outs)}건: {listing}{more} — 이 {noun}들은 "
+            "나머지와 크기가 이질적입니다 — 현재 셀 계수로의 외삽은 "
+            "과소추정 위험이 있어 별도 라벨로 분리 측정을 권장합니다.")
 
-    # 단위(그룹) 집계: 스캐너 = 컨트롤러, 범용 = 명시 group만 (합성 무그룹 키는
-    # 사용자 어휘가 아니다 — 어떤 산출물에도 노출 금지). 단위별 a,b,c는 만들지
-    # 않는다 — 컨트롤러 소속의 분산 설명력 검정(research/unit_variance.py)에서
-    # 유의한 근거가 없었다 (전 케이스 순열 p≥0.079, 절반은 구조적으로 검정 불가).
-    controllers = {}
-    for i, c in enumerate(p["chunks"]):
-        for s in c["endpoints"]:
-            name = s["endpoint"]["controller"]
-            if generic and not targets_mod.is_explicit_group(name):
-                continue
-            info = controllers.setdefault(name, {"n": 0, "w_tokens": 0, "chunks": []})
-            info["n"] += 1
-            info["w_tokens"] += s["w_tokens"]
-            if i not in info["chunks"]:
-                info["chunks"].append(i)
 
-    matrix = build_matrix(sls, cal, args.w_hard, w_soft, args.parallel)
-
-    out = (Path.cwd() if generic else Path(args.project_root)) / args.out_dir
-    out.mkdir(parents=True, exist_ok=True)
-    def _money_keys(d):
-        """직렬화 경계에서만 단위 키를 바꾼다 — usd는 레거시 키 그대로(골든 불변)."""
-        if unit == units.USD:
-            return d
-        out_d = {}
-        for k, v in d.items():
-            out_d[k[:-4] if k.endswith("_usd") else k] = v
-        return out_d
-
-    plan_json = {**_money_keys({k: v for k, v in p.items() if k != "chunks"}),
-                 "chunks": [_money_keys({**c, "endpoints": [_display(s)
-                                                            for s in c["endpoints"]]})
-                            for c in p["chunks"]],
-                 "k_star": k_star,
-                 "cost_curve": curve,
-                 "controllers": controllers,
-                 "calibration_version": cal["version"],
-                 **({} if unit == units.USD else {"cost_unit": unit})}
-    (out / "kn-plan.json").write_text(json.dumps(plan_json, indent=2, ensure_ascii=False))
-
+def _build_report(args, ctx):
+    """리포트 줄 목록을 만든다 — 문자열은 원문 그대로다(골든 바이트 불변)."""
+    (cal, p, n, unit, noun, noun_short, generic, src_label, meta, uniform_w,
+     w_source, tertiles, ws, unresolved, interval, k_star, curve, controllers,
+     matrix, outlier_msg, unit_notes, sls, w_soft) = ctx
     if generic:
         src_disp = (f"({src_label}, {n}건)" if src_label == "stdin"
                     else f"({src_label})" if src_label.startswith("--n ")
@@ -495,6 +353,257 @@ def main():
                   "- 정적 슬라이스는 리플렉션·동적 라우팅·설정 기반 빈을 과소평가할 수 있음.",
                   f"- 캘리브레이션 버전: {cal['version']} (N=8 관측 기반 — 대규모 N 외삽 미검증).",
                   _LIM_UNCAL]
+    return lines
+
+
+def _print_groups(args, p, unit, interval, src_label, generic):
+    """"그룹N(...)로 돌리세요" 실행 지시 출력 — 문자열은 원문 그대로다."""
+    # "그룹1(q, w, e), 그룹2(z, x, y)로 돌리세요" — 요청 한 줄에 실행 계획으로
+    # 답하기 위한 출력. 각 그룹 = 독립 세션 1개 (이 조건이 1차 비용의 전제다).
+    # 헤더는 소스 라벨의 짧은 형태 — 목록 파일은 stem (스캐너의 project.name과
+    # 같은 급), stdin·--n은 라벨 그대로 (design §3).
+    hdr = ((src_label if src_label == "stdin" or src_label.startswith("--n ")
+            else Path(src_label).stem) if generic
+           else Path(args.project_root).resolve().name)
+    print(f"\n[{hdr}] 비용 최적 생성 묶음 ({args.label}×{args.model}):")
+    for i, c in enumerate(p["chunks"], 1):
+        ep_labels = ", ".join(_display(s) for s in c["endpoints"])
+        # 그룹 비용은 soft 페널티 반영값 — 총액과의 합산 정합을 위해서다
+        # (병렬 할증 5%는 플랜 수준 근사라 총액에만 명시).
+        shown = units.round_money(
+            c["est_cost_usd"] * (1.15 if c["soft_exceeded"] else 1.0), unit)
+        mark = " ⚠soft 초과" if c["soft_exceeded"] else ""
+        print(f"  그룹{i}({ep_labels}) — {units.fmt_money(shown, unit, None)}, "
+              f"peak {c['est_peak_context']:,}{mark}")
+    many = p["n_chunks"] > 1
+    print((f"위 {p['n_chunks']}개 그룹을 각각 **새 독립 세션**으로 돌리세요"
+           if many else "위 그룹을 **새 독립 세션**으로 돌리세요")
+          + " — 세션을 이어가면 비용이 2차로 돌아갑니다. "
+          f"예상 총 {units.fmt_money(p['total_cost_usd'], unit, None)}"
+          + (" (병렬 cache_write 할증 5% 포함)" if args.parallel else "")
+          + (f", 예측구간 {units.fmt_money(interval[0], unit, ',.0f')}~"
+             f"{units.fmt_money(interval[1], unit, ',.0f')}" if interval else "")
+          + ".")
+
+
+
+def _plan_or_exit(sls, cal, args, w_soft):
+    """플랜을 산출하거나, 산출 불가 사유를 알리고 종료한다."""
+    p = plan_mod.build_plan(sls, cal, label=args.label, mdl=args.model,
+                            w_hard=args.w_hard, w_soft=w_soft, parallel=args.parallel)
+    if not p.get("status"):
+        return p
+    why = (cal.get("skipped_cells") or {}).get(f"{args.label}/{args.model}")
+    if p["status"] == "insufficient_calibration" and not why:
+        # 원장에 등장하지 않던 셀 — 스킵 사유조차 없다. 빈 메시지로 죽지 않고
+        # 미측정 사실과 가용 셀을 알린다.
+        why = f"동봉 캘리브레이션 미측정 셀 — 가용: {', '.join(sorted(cal['cells']))}"
+    print(f"{p['status']}: {p.get('reason') or why or ''}")
+    sys.exit(1)
+
+
+def _group_table(p, generic):
+    """단위(그룹)별 n·Σw·배정 청크.
+
+    스캐너는 컨트롤러, 범용 소스는 명시 group만 센다 — 합성 무그룹 키는 사용자
+    어휘가 아니라 어떤 산출물에도 노출하지 않는다. 단위별 a,b,c는 만들지 않는다:
+    컨트롤러 소속의 분산 설명력 검정(research/unit_variance.py)에서 유의한 근거가
+    없었다(전 케이스 순열 p≥0.079, 절반은 구조적으로 검정 불가).
+    """
+    controllers = {}
+    for i, c in enumerate(p["chunks"]):
+        for s in c["endpoints"]:
+            name = s["endpoint"]["controller"]
+            if generic and not targets_mod.is_explicit_group(name):
+                continue
+            info = controllers.setdefault(name, {"n": 0, "w_tokens": 0, "chunks": []})
+            info["n"] += 1
+            info["w_tokens"] += s["w_tokens"]
+            if i not in info["chunks"]:
+                info["chunks"].append(i)
+    return controllers
+
+
+def _print_pilot_notice(noun_short):
+    """자체 캘리브레이션 없이 돌린 실행의 고지 — 문자열은 원문 그대로다."""
+    # 자체 캘리브레이션 없이 = 동봉(tainted-spring-auth-user) 계수로 돌린 실행. 캘리브레이션은
+    # 실측 run 원장이 필요해 도구가 자동 수행할 수 없다 — 고지가 자동화의 상한.
+    # 처방은 실행 가능해야 한다: kn-calibrate의 env/ep 2점 분해에는 같은 셀에서
+    # **크기가 다른** run 2개 이상이 필요하다 (그룹 1개면 insufficient_runs 또는
+    # 기준 셀 부재로 셀이 산출되지 않는다). --groups 출력 뒤에 인쇄한다 — "플랜의
+    # 그룹"이 이미 인쇄된 것을 가리키게.
+    print("ℹ 이 프로젝트의 자체 캘리브레이션이 없습니다 — 동봉(tainted-spring-auth-user) 계수로 "
+          "추정했습니다 (상대 비교용, 절대 금액 비보증).\n"
+          "  금액 정확도가 필요하면 파일럿 캘리브레이션부터: 같은 라벨×모델로 "
+          f"크기가 다른 그룹 2개 이상 실측(예: {noun_short} 1개짜리 + 최소 그룹) → "
+          "kn-calibrate --ledger <원장> --runs <런들> --out my-cal.json → "
+          "게이트 통과 세션의 컨텍스트 분포로 --w-soft 재산정 → "
+          "--calibration my-cal.json 으로 재실행. 캠페인 설계(N 2점×반복 3) "
+          "실측에서 오차 −34% → ±10%. 원장 스키마·절차: docs/GUIDE.md §4.4")
+
+
+
+def _money_keys(d, unit):
+    """직렬화 경계에서만 단위 키를 바꾼다 — usd는 레거시 키 그대로(골든 불변)."""
+    if unit == units.USD:
+        return d
+    return {(k[:-4] if k.endswith("_usd") else k): v for k, v in d.items()}
+
+
+def _plan_json(p, cal, unit, k_star, curve, controllers):
+    """기계용 플랜 — 크레딧 등 비-USD 단위에서만 키를 바꾸고 cost_unit을 방출한다."""
+    return {**_money_keys({k: v for k, v in p.items() if k != "chunks"}, unit),
+            "chunks": [_money_keys({**c, "endpoints": [_display(s)
+                                                       for s in c["endpoints"]]}, unit)
+                       for c in p["chunks"]],
+            "k_star": k_star,
+            "cost_curve": curve,
+            "controllers": controllers,
+            "calibration_version": cal["version"],
+            **({} if unit == units.USD else {"cost_unit": unit})}
+
+
+def _build_parser():
+    ap = argparse.ArgumentParser(
+        description="대상 목록(스캐너 자동 또는 --targets/--n) → 테스트·분석 등 "
+                    "반복 작업의 비용/청크 플랜 예측 (LLM 호출 없음)")
+    ap.add_argument("project_root", nargs="?",
+                    help="스캔할 Spring 프로젝트 루트 디렉토리 (생략 시 --targets/--n 필요)")
+    ap.add_argument("--targets",
+                    help="대상 목록 파일 또는 '-'(stdin, 텍스트 전용). 한 줄에 대상 "
+                         "하나; .json 확장자면 [{id, w?, group?}] 정밀형")
+    ap.add_argument("--n", type=int,
+                    help="목록 없이 개수만 — 균일 w의 합성 대상 N개")
+    ap.add_argument("--label", default="template",
+                    help="작업 라벨 — 캘리브레이션 셀 이름의 앞 절반 (자유 문자열; "
+                         "동봉 캘리브레이션의 라벨: template|flat)")
+    ap.add_argument("--model", default="sonnet",
+                    help="대상 모델 (기본 sonnet; 자유 문자열 — 가격표에 있는 키여야 "
+                         "한다. 미캘리브레이션 셀은 수치 미제공)")
+    ap.add_argument("--pricing",
+                    help="가격표 파일 경로 또는 동봉 이름(kiro-credit) — 지정 시 "
+                         "캘리브레이션의 pricing을 덮어쓴다")
+    ap.add_argument("--calibration",
+                    help="캘리브레이션 파일 경로 또는 동봉 번들 이름 "
+                         "(auth-user[기본]|petclinic|community)")
+    ap.add_argument("--w-soft", type=int, default=plan_mod.W_SOFT_DEFAULT,
+                    help=f"품질 정책 벽 (기본 {plan_mod.W_SOFT_DEFAULT:,}; 유효 W_hard로 캡)")
+    ap.add_argument("--w-hard", type=int, default=plan_mod.W_HARD_DEFAULT,
+                    help=f"모델 상한 벽 (기본 {plan_mod.W_HARD_DEFAULT:,}; 모델 윈도우×0.9로 캡)")
+    ap.add_argument("--conservative", action="store_true", help="W_soft=250K 보수 프리셋")
+    ap.add_argument("--parallel", action="store_true",
+                    help="청크 병렬 실행 가정 (벽시계=max, cache_write 5% 할증)")
+    ap.add_argument("--groups", action="store_true",
+                    help="비용 최적 생성 묶음을 '그룹N(대상, …)' 형태로 출력")
+    ap.add_argument("--out-dir", default=".kn",
+                    help="산출물 디렉토리 (기본 .kn — 프로젝트 루트/cwd 기준 상대 또는 절대 경로)")
+    return ap
+
+
+def _validate_args(args):
+    """입력 검증 — 조용한 우선순위 선택을 만들지 않는다."""
+    sources = [x for x in (args.project_root, args.targets, args.n) if x is not None]
+    if len(sources) != 1:
+        raise SystemExit("입력 소스는 정확히 하나여야 한다 — <project_root> | "
+                         "--targets <파일|-> | --n <개수> 중 하나를 지정하라.")
+    if args.n is not None and args.n <= 0:
+        raise SystemExit(f"--n 은 양수여야 한다 (받은 값: {args.n})")
+    if args.w_soft <= 0 or args.w_hard <= 0:
+        raise SystemExit("--w-soft/--w-hard 는 양수여야 한다 "
+                         f"(받은 값: w_soft={args.w_soft}, w_hard={args.w_hard})")
+    if "/" in args.label:
+        raise SystemExit(f"라벨에 '/'를 쓸 수 없다 ('{args.label}') — "
+                         "셀 키가 <label>/<model> 형식이라 구분자와 충돌한다.")
+
+
+def _load_cal(args):
+    """캘리브레이션 + (선택) 가격표 오버라이드. 반환: (cal, unit)."""
+    cal = load_calibration(args.calibration)
+    if args.pricing:
+        cal = {**cal, "pricing": units.load_pricing(args.pricing)}
+    if not _is_priced_model(cal["pricing"].get(args.model)):
+        keys = sorted(k for k, v in cal["pricing"].items() if _is_priced_model(v))
+        raise SystemExit(f"가격표에 모델 '{args.model}'이 없다 — 가용: {', '.join(keys)}")
+    return cal, units.unit_of(cal)
+
+
+def _load_slices(args):
+    """앞단 디스패치 — 반환: (슬라이스, N, w 출처, 소스 라벨, 미해결 수, meta)."""
+    if args.project_root is None:
+        # 배타 검증과 같은 술어(is not None) — truthiness로 고르면 --targets ""가
+        # n_targets(None)로 새어 TypeError가 난다.
+        meta = (targets_mod.parse_targets(args.targets) if args.targets is not None
+                else targets_mod.n_targets(args.n))
+        return (meta["slices"], meta["n"], meta["w_source"], meta["source_label"],
+                0, meta)
+    root = Path(args.project_root)
+    if not root.is_dir():
+        raise SystemExit(f"프로젝트 경로가 없거나 디렉토리가 아니다: {root}")
+    eps = scan.inventory(args.project_root)
+    if not eps:
+        print("No JSON endpoints found.")
+        sys.exit(1)
+    sls = scan.build_slices(args.project_root, eps)
+    return (sls, len(sls), "file", args.project_root,
+            sum(1 for s in sls if s["unresolved"]), None)
+
+
+def main():
+    ap = _build_parser()
+    args = ap.parse_args()
+    _validate_args(args)
+    w_soft = 250_000 if args.conservative else args.w_soft
+    cal, unit = _load_cal(args)
+
+    generic = args.project_root is None
+    noun = "대상" if generic else "엔드포인트"
+    noun_short = "대상" if generic else "EP"
+    sls, n, w_source, src_label, unresolved, meta = _load_slices(args)
+    ws = sorted(s["w_tokens"] for s in sls)
+    tertiles = ws[n // 3], ws[2 * n // 3]
+    uniform_w = generic and w_source == "uniform"
+    if n > 5_000:
+        # FFD×W_target 그리드×매트릭스 셀 반복이 준2차라 N=3만에 ~20초, 10만이면
+        # 수 분 — 침묵 대신 예고한다 (실측 2026-07-28 리뷰).
+        print(f"경고: N={n:,} — 대상이 많아 플랜 탐색이 수 분 걸릴 수 있습니다.",
+              file=sys.stderr)
+
+    # 선택 셀의 유효 벽 = build_plan이 실제로 쓰는 값 (모델 윈도우 캡 반영).
+    # 경고·K*·보고서가 이 값을 공유해야 한다 — 요청값을 그대로 쓰면 haiku에
+    # soft 벽이 hard 벽보다 큰 자기모순 보고서가 나온다.
+    eff_soft = min(w_soft, args.w_hard, plan_mod.model_w_hard(args.model, cal))
+
+    warn = _env_wall_warning(cal, args.label, args.model, eff_soft, noun_short)
+    if warn:
+        print(warn)
+
+    p = _plan_or_exit(sls, cal, args, w_soft)
+
+    interval = _plan_interval(cal, args.label, args.model, sls, p, p["w_soft"],
+                              parallel=args.parallel)
+    k_star = plan_mod.k_stars(cal, args.label, args.model, p["w_soft"])
+    curve = plan_mod.cost_coefficients(cal, args.label, args.model)
+
+    cell_meta = cal["cells"].get(f"{args.label}/{args.model}") or {}
+    if cell_meta.get("cost_unit") == units.UNKNOWN:
+        # 단위를 모르면 금액은 의미가 없다 — 숫자를 보여주는 대신 사유를 남긴다.
+        unit = units.UNKNOWN
+    unit_notes, out_missing_msg = _unit_notes(unit, cell_meta)
+    outlier_msg = _outlier_message(sls, noun)
+
+    controllers = _group_table(p, generic)
+
+    matrix = build_matrix(sls, cal, args.w_hard, w_soft, args.parallel)
+
+    out = (Path.cwd() if generic else Path(args.project_root)) / args.out_dir
+    out.mkdir(parents=True, exist_ok=True)
+    plan_json = _plan_json(p, cal, unit, k_star, curve, controllers)
+    (out / "kn-plan.json").write_text(json.dumps(plan_json, indent=2, ensure_ascii=False))
+
+    ctx = (cal, p, n, unit, noun, noun_short, generic, src_label, meta,
+           uniform_w, w_source, tertiles, ws, unresolved, interval, k_star,
+           curve, controllers, matrix, outlier_msg, unit_notes, sls, w_soft)
+    lines = _build_report(args, ctx)
     (out / "kn-report.md").write_text("\n".join(lines) + "\n")
     print(f"N={n} chunks={p['n_chunks']} k_avg={p['k_avg']} "
           f"est={units.fmt_money(p['total_cost_usd'], unit, None)}")
@@ -504,47 +613,9 @@ def main():
         # stdout 위치 계약: N=… 요약 직후, --groups 블록·파일럿 고지(ℹ)보다 앞.
         print(outlier_msg)
     if args.groups:
-        # "그룹1(q, w, e), 그룹2(z, x, y)로 돌리세요" — 요청 한 줄에 실행 계획으로
-        # 답하기 위한 출력. 각 그룹 = 독립 세션 1개 (이 조건이 1차 비용의 전제다).
-        # 헤더는 소스 라벨의 짧은 형태 — 목록 파일은 stem (스캐너의 project.name과
-        # 같은 급), stdin·--n은 라벨 그대로 (design §3).
-        hdr = ((src_label if src_label == "stdin" or src_label.startswith("--n ")
-                else Path(src_label).stem) if generic
-               else Path(args.project_root).resolve().name)
-        print(f"\n[{hdr}] 비용 최적 생성 묶음 ({args.label}×{args.model}):")
-        for i, c in enumerate(p["chunks"], 1):
-            ep_labels = ", ".join(_display(s) for s in c["endpoints"])
-            # 그룹 비용은 soft 페널티 반영값 — 총액과의 합산 정합을 위해서다
-            # (병렬 할증 5%는 플랜 수준 근사라 총액에만 명시).
-            shown = units.round_money(
-                c["est_cost_usd"] * (1.15 if c["soft_exceeded"] else 1.0), unit)
-            mark = " ⚠soft 초과" if c["soft_exceeded"] else ""
-            print(f"  그룹{i}({ep_labels}) — {units.fmt_money(shown, unit, None)}, "
-                  f"peak {c['est_peak_context']:,}{mark}")
-        many = p["n_chunks"] > 1
-        print((f"위 {p['n_chunks']}개 그룹을 각각 **새 독립 세션**으로 돌리세요"
-               if many else "위 그룹을 **새 독립 세션**으로 돌리세요")
-              + " — 세션을 이어가면 비용이 2차로 돌아갑니다. "
-              f"예상 총 {units.fmt_money(p['total_cost_usd'], unit, None)}"
-              + (" (병렬 cache_write 할증 5% 포함)" if args.parallel else "")
-              + (f", 예측구간 {units.fmt_money(interval[0], unit, ',.0f')}~"
-                 f"{units.fmt_money(interval[1], unit, ',.0f')}" if interval else "")
-              + ".")
+        _print_groups(args, p, unit, interval, src_label, generic)
     if not args.calibration:
-        # 자체 캘리브레이션 없이 = 동봉(tainted-spring-auth-user) 계수로 돌린 실행. 캘리브레이션은
-        # 실측 run 원장이 필요해 도구가 자동 수행할 수 없다 — 고지가 자동화의 상한.
-        # 처방은 실행 가능해야 한다: kn-calibrate의 env/ep 2점 분해에는 같은 셀에서
-        # **크기가 다른** run 2개 이상이 필요하다 (그룹 1개면 insufficient_runs 또는
-        # 기준 셀 부재로 셀이 산출되지 않는다). --groups 출력 뒤에 인쇄한다 — "플랜의
-        # 그룹"이 이미 인쇄된 것을 가리키게.
-        print("ℹ 이 프로젝트의 자체 캘리브레이션이 없습니다 — 동봉(tainted-spring-auth-user) 계수로 "
-              "추정했습니다 (상대 비교용, 절대 금액 비보증).\n"
-              "  금액 정확도가 필요하면 파일럿 캘리브레이션부터: 같은 라벨×모델로 "
-              f"크기가 다른 그룹 2개 이상 실측(예: {noun_short} 1개짜리 + 최소 그룹) → "
-              "kn-calibrate --ledger <원장> --runs <런들> --out my-cal.json → "
-              "게이트 통과 세션의 컨텍스트 분포로 --w-soft 재산정 → "
-              "--calibration my-cal.json 으로 재실행. 캠페인 설계(N 2점×반복 3) "
-              "실측에서 오차 −34% → ±10%. 원장 스키마·절차: docs/GUIDE.md §4.4")
+        _print_pilot_notice(noun_short)
     print(f"report: {out/'kn-report.md'}\nplan:   {out/'kn-plan.json'}")
 
 

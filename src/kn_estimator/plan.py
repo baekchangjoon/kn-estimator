@@ -76,6 +76,30 @@ def _pack(groups, cap, delta_of):
     return [b[1] for b in bins]
 
 
+def _score_partition(partition, cal, label, mdl, w_mean, w_hard, w_soft, parallel, unit):
+    """파티션 하나를 턴 단위로 시뮬레이션해 (총비용, 벽시계, 청크 목록).
+
+    어떤 청크의 peak_context가 hard 벽을 넘으면 그 파티션은 실행 불가이므로 None.
+    """
+    total, wall, chunks = 0.0, 0.0, []
+    for part in partition:
+        whs = [s["w_tokens"] / w_mean for s in part]
+        sim = model.simulate_chunk(cal, label, mdl, whs)
+        if sim["peak_context"] > w_hard:
+            return None
+        soft_penalty = 1.15 if sim["peak_context"] > w_soft else 1.0
+        total += sim["cost_usd"] * soft_penalty
+        wall = max(wall, sim["wall_s"]) if parallel else wall + sim["wall_s"]
+        chunks.append({"endpoints": part, "n_endpoints": len(part),
+                       "est_cost_usd": units.round_money(sim["cost_usd"], unit),
+                       "est_peak_context": int(sim["peak_context"]),
+                       "soft_exceeded": sim["peak_context"] > w_soft,
+                       "est_wall_s": int(sim["wall_s"])})
+    if parallel:      # 병렬은 청크마다 프리픽스 cache_write 재발생 — 근사 할증
+        total *= 1.05
+    return total, wall, chunks
+
+
 def build_plan(slices, cal, label="template", mdl="sonnet",
                w_hard=W_HARD_DEFAULT, w_soft=W_SOFT_DEFAULT, parallel=False):
     cell = cal["cells"].get(f"{label}/{mdl}")
@@ -94,27 +118,12 @@ def build_plan(slices, cal, label="template", mdl="sonnet",
 
     best = None
     for frac in (0.4, 0.55, 0.7, 0.85, 1.0):   # W_target 그리드
-        cap = budget_soft * frac
-        partition = _pack(groups, cap, delta_of)
-        total, wall, chunks, ok = 0.0, 0.0, [], True
-        for part in partition:
-            whs = [s["w_tokens"] / w_mean for s in part]
-            sim = model.simulate_chunk(cal, label, mdl, whs)
-            if sim["peak_context"] > w_hard:
-                ok = False
-                break
-            soft_penalty = 1.15 if sim["peak_context"] > w_soft else 1.0
-            total += sim["cost_usd"] * soft_penalty
-            wall = max(wall, sim["wall_s"]) if parallel else wall + sim["wall_s"]
-            chunks.append({"endpoints": part, "n_endpoints": len(part),
-                           "est_cost_usd": units.round_money(sim["cost_usd"], unit),
-                           "est_peak_context": int(sim["peak_context"]),
-                           "soft_exceeded": sim["peak_context"] > w_soft,
-                           "est_wall_s": int(sim["wall_s"])})
-        if not ok:
+        partition = _pack(groups, budget_soft * frac, delta_of)
+        scored = _score_partition(partition, cal, label, mdl, w_mean, w_hard, w_soft,
+                                  parallel, unit)
+        if scored is None:      # 어떤 청크가 hard 벽을 넘었다 — 이 frac은 버린다
             continue
-        if parallel:  # 병렬은 청크마다 프리픽스 cache_write 재발생 — 근사 할증
-            total *= 1.05
+        total, wall, chunks = scored
         if best is None or total < best["total_cost_usd"]:
             best = {"w_target_frac": frac, "total_cost_usd": units.round_money(total, unit),
                     "total_wall_s": int(wall), "n_chunks": len(chunks),

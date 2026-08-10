@@ -76,29 +76,32 @@ def _cost_of(row):
         return row["cost"], row.get("cost_unit")
     return None, row.get("cost_unit")
 
-def calibrate(ledger_path, runs_dir, include=None, min_runs=2, pricing=None):
-    rows = _load_ledger(ledger_path)
-    # 게이트 통과 run만 — 실패 run은 조기 종료로 비용이 과소해 계수를 오염시킨다.
-    # 사후 재판정(측정 인프라 위양성)된 run은 gate-adjudications.json으로 구제.
-    # 걸러진 사유는 셀별로 집계한다 — 셀의 run이 전부 걸러지면(캠페인 실측: haiku
-    # 게이트 0/6) 그 셀은 groups에 아예 없어, 집계 없이는 무플래그로 사라진다.
-    adj_path = Path(ledger_path).parent / "gate-adjudications.json"
-    adjudicated = set(json.loads(adj_path.read_text())["adjudicated_pass"]) if adj_path.exists() else set()
-    per_run = {}
-    dropped = {}   # cell key -> {"gate_fail": n, "missing_transcript": n, "usable": n}
+
+def _cell_key(row):
+    """원장 행 → 셀 키. label/model 결손과 구분자 충돌을 여기서 걸러낸다."""
+    if not (row.get("label") and row.get("model")):
+        raise SystemExit(
+            f"원장 run {row.get('run_id', '?')}: label/model 필드가 없다 — "
+            "셀은 <label>/<model>로 정의된다 (docs/CALIBRATION.md §4).")
+    if "/" in row["label"]:
+        raise SystemExit(
+            f"원장 run {row['run_id']}: 라벨에 '/'를 쓸 수 없다 ('{row['label']}') — "
+            "셀 키 구분자와 충돌한다.")
+    return f"{row['label']}/{row['model']}"
+
+
+def _collect_runs(rows, runs_dir, include, adjudicated):
+    """(run_id → 계수 재료, 셀별 제외 사유 집계).
+
+    셀의 run이 전부 걸러지면 그 셀은 groups에 아예 없어, 집계 없이는 무플래그로
+    사라진다(캠페인 실측: haiku 게이트 0/6).
+    """
+    per_run, dropped = {}, {}
     for r in rows:
         if (r.get("rep") == 99 or r["role"] != "run_total"
                 or (include is not None and not include(r))):
             continue
-        if not (r.get("label") and r.get("model")):
-            raise SystemExit(
-                f"원장 run {r.get('run_id', '?')}: label/model 필드가 없다 — "
-                "셀은 <label>/<model>로 정의된다 (docs/CALIBRATION.md §4).")
-        if "/" in r["label"]:
-            raise SystemExit(
-                f"원장 run {r['run_id']}: 라벨에 '/'를 쓸 수 없다 ('{r['label']}') — "
-                "셀 키 구분자와 충돌한다.")
-        key = f"{r['label']}/{r['model']}"
+        key = _cell_key(r)
         cnt = dropped.setdefault(key, {"gate_fail": 0, "missing_transcript": 0,
                                        "usable": 0})
         if not (r.get("gate") == "pass" or r["run_id"] in adjudicated):
@@ -121,6 +124,74 @@ def calibrate(ledger_path, runs_dir, include=None, min_runs=2, pricing=None):
                                 # (이 저장소의 기존 원장은 전부 Claude Code 실측이다)
                                 "harness": r.get("harness") or "claude-code",
                                 "out_approx": r.get("out_approx")}
+    return per_run, dropped
+
+
+
+def _check_cell_units(key, runs, per_run, file_unit):
+    """셀의 과금 단위를 확정하고 섞임을 차단한다. 반환: 셀 단위(없으면 None)."""
+    seen_units = {r["cost_unit"] for r in runs if r["cost_unit"] is not None}
+    if len(seen_units) > 1:
+        ids = ", ".join(sorted(r_id for r_id, v in per_run.items()
+                               if v["cell"] == key))
+        raise SystemExit(
+            f"셀 {key}에 서로 다른 cost_unit이 섞였다: {', '.join(sorted(seen_units))} "
+            f"(run: {ids}) — 크레딧과 달러의 합은 무의미하다. 단위별로 원장을 분리하라.")
+    cell_unit = next(iter(seen_units), None)
+    if cell_unit is not None and cell_unit != units.UNKNOWN and cell_unit != file_unit:
+        raise SystemExit(
+            f"셀 {key}의 cost_unit '{cell_unit}'이 가격표 단위 '{file_unit}'과 다르다 — "
+            "--pricing으로 같은 단위의 가격표를 지정하라.")
+    if cell_unit == units.CREDIT:
+        hs = sorted({r["harness"] for r in runs})
+        if len(hs) > 1:
+            raise SystemExit(
+                f"셀 {key}에 서로 다른 harness가 섞였다: {', '.join(hs)} — "
+                "크레딧 하네스는 오버헤드 차이가 커(kirocrew는 kiro-cli 직접 대비 "
+                "2.2~2.5배) 혼합 계수가 조용히 틀린다. 하네스별로 분리하라.")
+    return cell_unit
+
+
+def _cell_from(runs, two_point_fit, med, file_unit):
+    """2점 적합 결과 + run 메타 → 셀 dict.
+
+    out_approx·out_missing은 조건부 키다 — 필드가 전무한 기존 원장에서 키를 만들지
+    않아야 동봉 번들이 바이트 불변으로 유지된다.
+    """
+    d_env, d_ep, t_env, t_ep, o_env, o_ep = two_point_fit
+    # run 분산 밴드용 실측 비용은 셀의 최대 N(전체 규모 지점)에서 취한다. 구 구현은
+    # n == 8 리터럴이었다 — 초기 SUT(최대 N=8) 전제가 새어나와 최대 N이 다른
+    # 프로젝트에서 빈 배열이 되고 밴드가 기본값으로 조용히 퇴화했다.
+    max_n = max(r["n"] for r in runs)
+    cell = {
+        "S0": med([r["s0"] for r in runs]),
+        "delta_env": d_env, "delta_ep": d_ep,
+        "tau_env": t_env, "tau_ep": t_ep, "out_env": o_env, "out_ep": o_ep,
+        "latency_s_per_turn": med([r["wall"] / max(r["turns"], 1) for r in runs]),
+        "measured_costs": sorted(units.round_money(r["cost"], file_unit)
+                                 for r in runs
+                                 if r["n"] == max_n and r["cost"] is not None),
+        # env_split_approx: 과거 단일-N 근사 경로의 흔적 — 현재는 항상 2점 fit이라
+        # False 고정 (동봉 파일 스키마 안정성 위해 필드 유지).
+        "n_runs": len(runs), "env_split_approx": False,
+    }
+    oa = [x["out_approx"] for x in runs if x.get("out_approx") is not None]
+    if oa:
+        cell["out_approx"] = any(oa)
+    if any(x["out_missing"] for x in runs):
+        cell["out_missing"] = True
+    return cell
+
+
+def calibrate(ledger_path, runs_dir, include=None, min_runs=2, pricing=None):
+    rows = _load_ledger(ledger_path)
+    # 게이트 통과 run만 — 실패 run은 조기 종료로 비용이 과소해 계수를 오염시킨다.
+    # 사후 재판정(측정 인프라 위양성)된 run은 gate-adjudications.json으로 구제.
+    # 걸러진 사유는 셀별로 집계한다 — 셀의 run이 전부 걸러지면(캠페인 실측: haiku
+    # 게이트 0/6) 그 셀은 groups에 아예 없어, 집계 없이는 무플래그로 사라진다.
+    adj_path = Path(ledger_path).parent / "gate-adjudications.json"
+    adjudicated = set(json.loads(adj_path.read_text())["adjudicated_pass"]) if adj_path.exists() else set()
+    per_run, dropped = _collect_runs(rows, runs_dir, include, adjudicated)
     cells = {}
     groups = {}
     for v in per_run.values():
@@ -153,62 +224,18 @@ def calibrate(ledger_path, runs_dir, include=None, min_runs=2, pricing=None):
     file_unit = pricing.get("unit", units.USD)
     skipped = {}
     for key, runs in groups.items():
-        seen_units = {r["cost_unit"] for r in runs if r["cost_unit"] is not None}
-        if len(seen_units) > 1:
-            ids = ", ".join(sorted(r_id for r_id, v in per_run.items()
-                                   if v["cell"] == key))
-            raise SystemExit(
-                f"셀 {key}에 서로 다른 cost_unit이 섞였다: {', '.join(sorted(seen_units))} "
-                f"(run: {ids}) — 크레딧과 달러의 합은 무의미하다. 단위별로 원장을 분리하라.")
-        cell_unit = next(iter(seen_units), None)
-        if cell_unit is not None and cell_unit != units.UNKNOWN and cell_unit != file_unit:
-            raise SystemExit(
-                f"셀 {key}의 cost_unit '{cell_unit}'이 가격표 단위 '{file_unit}'과 다르다 — "
-                "--pricing으로 같은 단위의 가격표를 지정하라.")
-        if cell_unit == units.CREDIT:
-            hs = sorted({r["harness"] for r in runs})
-            if len(hs) > 1:
-                raise SystemExit(
-                    f"셀 {key}에 서로 다른 harness가 섞였다: {', '.join(hs)} — "
-                    "크레딧 하네스는 오버헤드 차이가 커(kirocrew는 kiro-cli 직접 대비 "
-                    "2.2~2.5배) 혼합 계수가 조용히 틀린다. 하네스별로 분리하라.")
+        cell_unit = _check_cell_units(key, runs, per_run, file_unit)
         if len(runs) < min_runs:
             m = dropped.get(key, {}).get("missing_transcript", 0)
             extra = f", missing_transcript={m}" if m else ""
             skipped[key] = f"insufficient_runs({len(runs)}<{min_runs}{extra})"
             continue
-        s0 = med([r["s0"] for r in runs])
         tp = two_point(runs)
         if tp is None:
             # env/ep 분해는 크기가 다른 N 2점이 필요하다 — 단일 N 셀은 산출 불가
             skipped[key] = "single_n(크기가 다른 N 2점 필요)"
             continue
-        d_env, d_ep, t_env, t_ep, o_env, o_ep = tp
-        # run 분산 밴드용 실측 비용은 셀의 최대 N(전체 규모 지점)에서 취한다.
-        # 구 구현은 n == 8 리터럴이었다 — 초기 캘리브레이션 SUT(최대 N=8) 전제가 새어나온 것으로,
-        # 최대 N이 다른 프로젝트에서 빈 배열이 되어 밴드가 기본값으로 조용히 퇴화했다.
-        max_n = max(r["n"] for r in runs)
-        # out 근사 플래그 전파(계획 D4) — 계약상 전파 범위는 calibration.json까지.
-        # 필드가 있는 run이 하나라도 근사면 셀도 근사로 표시한다. 필드가 전무한
-        # 기존 원장에서는 키를 만들지 않아 동봉 번들이 바이트 불변으로 유지된다.
-        oa = [x["out_approx"] for x in runs if x.get("out_approx") is not None]
-        # 출력 미측정은 하나라도 있으면 셀 전체가 과소추정된다 — any 집계.
-        om = any(x["out_missing"] for x in runs)
-        cells[key] = {
-            "S0": s0, "delta_env": d_env, "delta_ep": d_ep,
-            "tau_env": t_env, "tau_ep": t_ep, "out_env": o_env, "out_ep": o_ep,
-            "latency_s_per_turn": med([r["wall"] / max(r["turns"], 1) for r in runs]),
-            "measured_costs": sorted(units.round_money(r["cost"], file_unit)
-                                     for r in runs
-                                     if r["n"] == max_n and r["cost"] is not None),
-            # env_split_approx: 과거 단일-N 근사 경로의 흔적 — 현재는 항상 2점
-            # fit이므로 False 고정 (동봉 파일 스키마 안정성 위해 필드 유지).
-            "n_runs": len(runs), "env_split_approx": False,
-        }
-        if oa:
-            cells[key]["out_approx"] = any(oa)
-        if om:            # 조건부 키 — 기존 번들 바이트 불변 유지
-            cells[key]["out_missing"] = True
+        cells[key] = _cell_from(runs, tp, med, file_unit)
         if cell_unit == units.UNKNOWN:
             # 과금 모드를 판정하지 못한 run이다 — 하류가 금액을 렌더하지 않도록
             # 표시한다(키 부재는 레거시 USD를 뜻하므로 명시값으로 남긴다).
