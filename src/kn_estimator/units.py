@@ -59,6 +59,17 @@ def unit_noun(unit):
     return {USD: "USD", CREDIT: "크레딧"}.get(unit, unit)
 
 
+def _validate_model_entry(key, entry):
+    """모델 항목 하나의 단가·창 검증."""
+    for field in ("input", "output"):
+        v = entry.get(field)
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or v <= 0:
+            raise SystemExit(f"가격표 모델 '{key}'의 {field}가 양수가 아니다: {v!r}")
+    w = entry.get("context_window")
+    if w is not None and (isinstance(w, bool) or not isinstance(w, int) or w <= 0):
+        raise SystemExit(f"가격표 모델 '{key}'의 context_window가 양의 정수가 아니다: {w!r}")
+
+
 def validate_pricing(pricing):
     """가격표 스키마 검증 — 대괄호 직접 읽기 전에 원인을 밝힌다."""
     if not isinstance(pricing, dict):
@@ -67,17 +78,9 @@ def validate_pricing(pricing):
     if not isinstance(unit, str):
         raise SystemExit(f"가격표 unit이 문자열이 아니다: {unit!r}")
     for key, entry in pricing.items():
-        if not isinstance(entry, dict):
-            continue                      # 전역 배수·unit·source 등 스칼라 항목
-        if key in ("confidence",):
-            continue
-        for field in ("input", "output"):
-            v = entry.get(field)
-            if isinstance(v, bool) or not isinstance(v, (int, float)) or v <= 0:
-                raise SystemExit(f"가격표 모델 '{key}'의 {field}가 양수가 아니다: {v!r}")
-        w = entry.get("context_window")
-        if w is not None and (isinstance(w, bool) or not isinstance(w, int) or w <= 0):
-            raise SystemExit(f"가격표 모델 '{key}'의 context_window가 양의 정수가 아니다: {w!r}")
+        # 전역 배수·unit·source 등 스칼라와 메타 dict(confidence)는 모델이 아니다.
+        if isinstance(entry, dict) and key != "confidence":
+            _validate_model_entry(key, entry)
     return pricing
 
 

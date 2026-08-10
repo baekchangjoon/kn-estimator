@@ -79,6 +79,13 @@ def _disclaimer(unit, scanner=False):
     return "\n".join([head, body])
 
 
+
+def _is_priced_model(entry):
+    """가격표 항목이 수치 단가를 가진 모델인가 — confidence 같은 메타 dict를 제외한다."""
+    return (isinstance(entry, dict) and isinstance(entry.get("input"), (int, float))
+            and not isinstance(entry.get("input"), bool))
+
+
 def _display(s):
     """슬라이스 표시 문자열 — 스캐너는 "METHOD /path", 범용 앞단은 id 그대로.
     리포트·--groups·plan.json이 공유한다 (method가 비면 선행 공백 금지)."""
@@ -160,14 +167,15 @@ def build_matrix(sls, cal, w_hard, w_soft, parallel=False):   # 인자 순서 = 
             matrix[key] = f"insufficient_calibration ({cal['skipped_cells'][key]})"
             continue
         label, mdl = key.rsplit("/", 1)   # model은 뒤쪽 고정 — 방어적 파싱
-        try:
-            pm = plan_mod.build_plan(sls, cal, label=label, mdl=mdl,
-                                     w_hard=w_hard, w_soft=w_soft, parallel=parallel)
-        except SystemExit as e:
+        if not _is_priced_model(cal["pricing"].get(mdl)):
             # 부분 가격표(--pricing)에서 매트릭스의 다른 행이 값을 못 매기는 것은
             # 선택 셀과 무관하다 — 그 행만 사유로 표기하고 실행은 계속한다.
-            matrix[key] = f"no_pricing ({e})"
+            # (SystemExit을 잡아 삼키면 하류의 진짜 치명 오류까지 표 문자열로
+            #  바뀌므로 사전 점검으로 거른다.)
+            matrix[key] = "no_pricing_for_model"
             continue
+        pm = plan_mod.build_plan(sls, cal, label=label, mdl=mdl,
+                                 w_hard=w_hard, w_soft=w_soft, parallel=parallel)
         if pm.get("status"):
             # 선택 셀이 아니어도 벽을 못 맞추는 셀이 있을 수 있다. 크래시 대신 표기.
             matrix[key] = pm["status"]
@@ -231,12 +239,8 @@ def main():
     if args.pricing:
         cal = {**cal, "pricing": units.load_pricing(args.pricing)}
     unit = units.unit_of(cal)
-    def _is_model(v):
-        return (isinstance(v, dict) and isinstance(v.get("input"), (int, float))
-                and not isinstance(v.get("input"), bool))
-
-    if not _is_model(cal["pricing"].get(args.model)):
-        keys = sorted(k for k, v in cal["pricing"].items() if _is_model(v))
+    if not _is_priced_model(cal["pricing"].get(args.model)):
+        keys = sorted(k for k, v in cal["pricing"].items() if _is_priced_model(v))
         raise SystemExit(f"가격표에 모델 '{args.model}'이 없다 — 가용: {', '.join(keys)}")
 
     generic = args.project_root is None

@@ -129,7 +129,7 @@ def test_req001_credit_unit(tmp_path, monkeypatch, capsys):
                              "--n", "1", "--gate", "pass", "--cost", "1.5", "--db", db,
                              "--runs-dir", str(tmp_path / "runs"), "--ledger", str(led)])
     row = _ledger_rows(led)[0]
-    assert row["cost"] == 1.5 and row["cost_unit"] == "credit"
+    assert row["cost"] == pytest.approx(1.5) and row["cost_unit"] == "credit"
     assert "cost_usd" not in row
 
 
@@ -151,7 +151,7 @@ def test_req001_unknown_unit(tmp_path, monkeypatch, capsys):
                              "--n", "1", "--gate", "pass", "--cost", "1.0", "--db", db,
                              "--runs-dir", str(tmp_path / "runs"), "--ledger", str(led)])
     row = _ledger_rows(led)[0]
-    assert row["cost"] == 1.0 and row["cost_unit"] == "unknown"
+    assert row["cost"] == pytest.approx(1.0) and row["cost_unit"] == "unknown"
 
 
 def test_req001_sessions_jsonl_requires_unit(tmp_path, monkeypatch):
@@ -168,7 +168,8 @@ def test_req001_sessions_jsonl_requires_unit(tmp_path, monkeypatch):
 
 def test_req001_help_has_no_usd_wording():
     from kn_estimator import kiro
-    import argparse, io, contextlib
+    import contextlib
+    import io
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf), pytest.raises(SystemExit):
         _run_argv(kiro, ["--help"])
@@ -641,8 +642,10 @@ def test_req012_out_missing_caveat(tmp_path, monkeypatch, capsys):
 def test_req013_bundled_pricing_arithmetic():
     p = json.loads((REPO / "src/kn_estimator/data/pricing-kiro-credit.json").read_text())
     m = p["kiro-default"]
-    assert m["input"] * m["cache_read_mult"] / 1e6 == pytest.approx(1.55e-05)
-    assert m["output"] / 1e6 == pytest.approx(9.0e-05)
+    # NOSONAR S1244 — pytest.approx 관용구다(부동소수 동등 비교가 아님). Sonar가
+    # 이 패턴을 인식하지 못해 오탐으로 올린다.
+    assert m["input"] * m["cache_read_mult"] / 1e6 == pytest.approx(1.55e-05)  # NOSONAR
+    assert m["output"] / 1e6 == pytest.approx(9.0e-05)  # NOSONAR
     assert p["unit"] == "credit" and m["cache_write_mult"] == 0.0
     assert "confidence" in p and "source" in p
 

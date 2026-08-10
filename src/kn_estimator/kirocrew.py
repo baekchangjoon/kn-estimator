@@ -16,6 +16,28 @@ PROVIDER = "acp"
 PHASE = "per_turn"
 
 
+_SKIP = object()        # 이 슬롯 레코드이지만 수치가 깨져 쓸 수 없음
+
+
+def _turn_of(rec, slot, date):
+    """이 슬롯의 per_turn 레코드면 턴 dict, 다른 슬롯이면 None, 수치 결손이면 _SKIP.
+
+    결측·비수치를 0으로 바꾸면 크레딧이 조용히 줄고 컨텍스트 0인 턴이 생겨 계수가
+    붕괴한다 — 그래서 0 대체 대신 스킵하고 호출부가 건수를 보고한다.
+    """
+    if rec.get("slot") != slot or rec.get("provider") != PROVIDER:
+        return None
+    if rec.get("phase") != PHASE:
+        return None
+    try:
+        return {"credits": float(rec["credits"]),
+                "context_used": int(rec["context_used"]),
+                "duration_ms": int(rec.get("duration_ms") or 0),
+                "ts": str(rec.get("ts") or ""), "date": date}
+    except (KeyError, TypeError, ValueError):
+        return _SKIP
+
+
 def default_dir():
     home = os.environ.get("KIROCREW_HOME")
     return Path(home) if home else Path.home() / ".kiro/crew"
@@ -44,22 +66,11 @@ def load_slot(base_dir, slot):
             if not isinstance(rec, dict) or rec.get("_type") != "tokens":
                 continue
             all_slots.add(rec.get("slot"))
-            if rec.get("slot") != slot or rec.get("provider") != PROVIDER:
-                continue
-            if rec.get("phase") != PHASE:
-                continue
-            try:
-                credits = float(rec["credits"])
-                context_used = int(rec["context_used"])
-            except (KeyError, TypeError, ValueError):
-                # 결측·비수치를 0으로 바꾸면 크레딧이 조용히 줄고 컨텍스트가
-                # 0인 턴이 생겨 계수가 붕괴한다 — 스킵하고 건수를 보고한다.
+            turn = _turn_of(rec, slot, shard.stem)
+            if turn is _SKIP:
                 skipped += 1
-                continue
-            turns.append({"credits": credits, "context_used": context_used,
-                          "duration_ms": int(rec.get("duration_ms") or 0),
-                          "ts": str(rec.get("ts") or ""),
-                          "date": shard.stem})
+            elif turn is not None:
+                turns.append(turn)
     if not turns:
         known = ", ".join(sorted(s for s in all_slots if s)) or "없음"
         raise SystemExit(f"kirocrew 원장에 슬롯 '{slot}'의 per_turn 레코드가 없다 — "
