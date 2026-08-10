@@ -15,7 +15,7 @@ LLM 호출 없음 — 파일 스캔만으로 수 초 내 동작.
 import argparse, json, statistics, sys
 from pathlib import Path
 
-from . import model, plan as plan_mod, scan, targets as targets_mod
+from . import model, plan as plan_mod, scan, targets as targets_mod, units
 
 HERE = Path(__file__).resolve().parent
 BUNDLED_CALIBRATION = HERE / "data/calibration.json"
@@ -61,6 +61,34 @@ def load_calibration(path=None):
     if not isinstance(cal, dict) or not cal.get("cells"):
         raise SystemExit(f"캘리브레이션에 셀이 없다: {p}")
     return cal
+
+
+
+def _disclaimer(unit):
+    """비보증 고지 — usd는 기존 문구를 한 글자도 바꾸지 않는다(리포트 골든 불변)."""
+    if unit == units.USD:
+        return ("> **절대 USD는 비보증** — 캘리브레이션은 단일 프로젝트"
+                "(tainted-spring-auth-user) 실측 기반이며,\n"
+                "> 이 보고서의 주 용도는 라벨·모델·청크 구성의 **상대 비교**다.")
+    return (f"> **절대 {units.unit_noun(unit)} 금액은 비보증** — 캘리브레이션은 "
+            "사용자 파일럿 실측 기반이며,\n"
+            "> 이 보고서의 주 용도는 라벨·모델·청크 구성의 **상대 비교**다.")
+
+
+
+def _disclaimer(unit, scanner=False):
+    """비보증 고지 — usd는 기존 문구를 한 글자도 바꾸지 않는다(리포트 골든 불변)."""
+    if unit == units.USD:
+        head = ("> **절대 USD는 비보증** — 캘리브레이션은 단일 프로젝트"
+                "(tainted-spring-auth-user) 실측 기반이며,")
+    else:
+        head = (f"> **절대 {units.unit_noun(unit)} 금액은 비보증** — 캘리브레이션은 "
+                "사용자 파일럿 실측 기반이며,")
+    body = "> 이 보고서의 주 용도는 라벨·모델·청크 구성의 **상대 비교**다."
+    if scanner:
+        return "\n".join([head, body + " 토큰 추정은 bytes/4",
+                          "> 근사(fallback)를 사용한다."])
+    return "\n".join([head, body])
 
 
 def _display(s):
@@ -170,8 +198,12 @@ def main():
     ap.add_argument("--label", default="template",
                     help="작업 라벨 — 캘리브레이션 셀 이름의 앞 절반 (자유 문자열; "
                          "동봉 캘리브레이션의 라벨: template|flat)")
-    ap.add_argument("--model", default="sonnet", choices=["sonnet", "opus", "haiku"],
-                    help="대상 모델 (기본 sonnet; 미캘리브레이션 셀은 수치 미제공)")
+    ap.add_argument("--model", default="sonnet",
+                    help="대상 모델 (기본 sonnet; 자유 문자열 — 가격표에 있는 키여야 "
+                         "한다. 미캘리브레이션 셀은 수치 미제공)")
+    ap.add_argument("--pricing",
+                    help="가격표 파일 경로 또는 동봉 이름(kiro-credit) — 지정 시 "
+                         "캘리브레이션의 pricing을 덮어쓴다")
     ap.add_argument("--calibration",
                     help="캘리브레이션 파일 경로 또는 동봉 번들 이름 "
                          "(auth-user[기본]|petclinic|community)")
@@ -202,6 +234,13 @@ def main():
     w_soft = 250_000 if args.conservative else args.w_soft
 
     cal = load_calibration(args.calibration)
+    if args.pricing:
+        cal = {**cal, "pricing": units.load_pricing(args.pricing)}
+    unit = units.unit_of(cal)
+    if args.model not in cal["pricing"] or not isinstance(cal["pricing"][args.model], dict):
+        keys = sorted(k for k, v in cal["pricing"].items()
+                      if isinstance(v, dict) and "input" in v)
+        raise SystemExit(f"가격표에 모델 '{args.model}'이 없다 — 가용: {', '.join(keys)}")
 
     generic = args.project_root is None
     noun = "대상" if generic else "엔드포인트"
@@ -237,7 +276,7 @@ def main():
     # 선택 셀의 유효 벽 = build_plan이 실제로 쓰는 값 (모델 윈도우 캡 반영).
     # 경고·K*·보고서가 이 값을 공유해야 한다 — 요청값을 그대로 쓰면 haiku에
     # soft 벽이 hard 벽보다 큰 자기모순 보고서가 나온다.
-    eff_soft = min(w_soft, args.w_hard, plan_mod.model_w_hard(args.model))
+    eff_soft = min(w_soft, args.w_hard, plan_mod.model_w_hard(args.model, cal))
 
     warn = _env_wall_warning(cal, args.label, args.model, eff_soft, noun_short)
     if warn:
@@ -258,6 +297,22 @@ def main():
                               parallel=args.parallel)
     k_star = plan_mod.k_stars(cal, args.label, args.model, p["w_soft"])
     curve = plan_mod.cost_coefficients(cal, args.label, args.model)
+
+    cell_meta = cal["cells"].get(f"{args.label}/{args.model}") or {}
+    unit_notes = []
+    if unit != units.USD:
+        unit_notes.append(
+            f"> ⚠ {units.unit_noun(unit)}는 플랜 티어에 따라 달러 가치가 다르므로 "
+            "환산하지 않는다. 가격표 신뢰도는 항목마다 다르다 — 출력 단가는 "
+            "단일 대비·무반복 측정이라 신뢰도가 낮다 "
+            "(research/kiro-credit-2026-08-10/FINDINGS.md).")
+    out_missing_msg = None
+    if cell_meta.get("out_missing"):
+        out_missing_msg = ("⚠ 이 셀은 출력 토큰이 **미측정**이다(kirocrew 원장 경로) — "
+                           "출력 단가가 0으로 적합돼 실제보다 **과소추정**된다. "
+                           "정밀 측정이 필요하면 kn-kiro-acp 라이브 러너로 파일럿을 "
+                           "다시 돌리라.")
+        unit_notes.append("> " + out_missing_msg)
 
     # 공통 이상치 감지 (모든 앞단): 강제 단독 배치 없이 경고·권고만 — 고정비 중복
     # 역효과가 있고 δ̂-FFD가 초과 항목을 자연 격리한다. '파일럿' 단어 금지
@@ -294,13 +349,24 @@ def main():
 
     out = (Path.cwd() if generic else Path(args.project_root)) / args.out_dir
     out.mkdir(parents=True, exist_ok=True)
-    plan_json = {**{k: v for k, v in p.items() if k != "chunks"},
-                 "chunks": [{**c, "endpoints": [_display(s) for s in c["endpoints"]]}
+    def _money_keys(d):
+        """직렬화 경계에서만 단위 키를 바꾼다 — usd는 레거시 키 그대로(골든 불변)."""
+        if unit == units.USD:
+            return d
+        out_d = {}
+        for k, v in d.items():
+            out_d[k[:-4] if k.endswith("_usd") else k] = v
+        return out_d
+
+    plan_json = {**_money_keys({k: v for k, v in p.items() if k != "chunks"}),
+                 "chunks": [_money_keys({**c, "endpoints": [_display(s)
+                                                            for s in c["endpoints"]]})
                             for c in p["chunks"]],
                  "k_star": k_star,
                  "cost_curve": curve,
                  "controllers": controllers,
-                 "calibration_version": cal["version"]}
+                 "calibration_version": cal["version"],
+                 **({} if unit == units.USD else {"cost_unit": unit})}
     (out / "kn-plan.json").write_text(json.dumps(plan_json, indent=2, ensure_ascii=False))
 
     if generic:
@@ -309,8 +375,9 @@ def main():
                     else f"`{src_label}`")
         lines = [
             "# kn-estimator 보고서", "",
-            "> **절대 USD는 비보증** — 캘리브레이션은 단일 프로젝트(tainted-spring-auth-user) 실측 기반이며,",
-            "> 이 보고서의 주 용도는 라벨·모델·청크 구성의 **상대 비교**다.", "",
+            _disclaimer(unit), "",
+            *( [f"> 가격표: `--pricing {args.pricing}`가 캘리브레이션의 pricing을 "
+                "덮어썼다.", ""] if args.pricing else []),
             f"- 대상: {src_disp}",
             f"- **N = {n}** {noun}"]
         if uniform_w:
@@ -322,20 +389,21 @@ def main():
     else:
         lines = [
             "# kn-estimator 보고서", "",
-            "> **절대 USD는 비보증** — 캘리브레이션은 단일 프로젝트(tainted-spring-auth-user) 실측 기반이며,",
-            "> 이 보고서의 주 용도는 라벨·모델·청크 구성의 **상대 비교**다. 토큰 추정은 bytes/4",
-            "> 근사(fallback)를 사용한다.", "",
+            _disclaimer(unit, scanner=True), "",
+            *( [f"> 가격표: `--pricing {args.pricing}`가 캘리브레이션의 pricing을 "
+                "덮어썼다.", ""] if args.pricing else []),
             f"- 대상: `{args.project_root}`",
             f"- **N = {n}** 엔드포인트 (미해결 슬라이스 {unresolved}건 = {unresolved/n:.0%} — 중앙값 prior 적용)",
             f"- w 분포: p33={tertiles[0]:,} / p66={tertiles[1]:,} / max={ws[-1]:,} tokens (상대 비교용)"]
     if outlier_msg:
         lines.append(f"> {outlier_msg}")
+    lines += unit_notes
     lines += ["",
         f"## 권장 플랜 ({args.label}×{args.model})", "",
         f"- 청크 수: **{p['n_chunks']}** (평균 K={p['k_avg']})",
-        f"- 예상 총비용: **${p['total_cost_usd']}** / 예상 벽시계: {p['total_wall_s']/3600:.1f}h"
+        f"- 예상 총비용: **{units.fmt_money(p['total_cost_usd'], unit)}** / 예상 벽시계: {p['total_wall_s']/3600:.1f}h"
         f" ({'병렬' if args.parallel else '순차'})",
-        (f"- **예측구간: ${interval[0]:,.0f} ~ ${interval[1]:,.0f}**"
+        (f"- **예측구간: {units.fmt_money(interval[0], unit)} ~ {units.fmt_money(interval[1], unit)}**"
          " — 이 파티션의 α 민감도 × 실측 run 분산. 점추정보다 이 구간으로 해석할 것."
          if interval else "- 예측구간: 산출 불가 (캘리브레이션 부족)"),
         f"- 벽: W_soft={p['w_soft']:,} (품질 정책), W_hard={p['w_hard']:,} (모델 상한 반영)",
@@ -343,7 +411,7 @@ def main():
          f" (W_soft 용량 상한, 평균 w 기준) — 실제 파티션은 "
          f"{'그룹' if generic else '컨트롤러'} 경계·δ̂ 기반이라"
          " 평균 K와 다를 수 있다" if k_star else "- K*: 산출 불가 (캘리브레이션 부족)"),
-        (f"- 비용 곡선(셀 합성, 단일 청크·평균 w 기준, USD): "
+        (f"- 비용 곡선(셀 합성, 단일 청크·평균 w 기준, {units.unit_noun(unit)}): "
          f"C(K) ≈ {curve['a']:.2f} + {curve['b']:.3f}·K + {curve['c']:.4f}·K²"
          f" — a: 청크 고정비, b: {noun_short} 한계비용, c: 컨텍스트 누적 항"
          f" (무제약 K*=√(a/c)≈{(curve['a'] / curve['c']) ** 0.5:.1f}"
@@ -357,7 +425,7 @@ def main():
         if isinstance(v, str):
             lines.append(f"| {key} | {v} | — | — | — |")
         else:
-            lines.append(f"| {key} | ${v['total_cost_usd']} | {v['n_chunks']} | {v['k_avg']} | {v['wall_h']}h |")
+            lines.append(f"| {key} | {units.fmt_money(v['total_cost_usd'], unit)} | {v['n_chunks']} | {v['k_avg']} | {v['wall_h']}h |")
     if any(isinstance(v, dict) for k, v in matrix.items() if k.endswith("/haiku")):
         lines += ["",
                   "> ⚠ haiku 최저가에는 **검증 통과율 리스크**가 따른다 — 캠페인 실측에서"
@@ -419,7 +487,10 @@ def main():
                   f"- 캘리브레이션 버전: {cal['version']} (N=8 관측 기반 — 대규모 N 외삽 미검증).",
                   _LIM_UNCAL]
     (out / "kn-report.md").write_text("\n".join(lines) + "\n")
-    print(f"N={n} chunks={p['n_chunks']} k_avg={p['k_avg']} est=${p['total_cost_usd']}")
+    print(f"N={n} chunks={p['n_chunks']} k_avg={p['k_avg']} "
+          f"est={units.fmt_money(p['total_cost_usd'], unit)}")
+    if out_missing_msg:
+        print(out_missing_msg)
     if outlier_msg:
         # stdout 위치 계약: N=… 요약 직후, --groups 블록·파일럿 고지(ℹ)보다 앞.
         print(outlier_msg)
@@ -436,16 +507,19 @@ def main():
             ep_labels = ", ".join(_display(s) for s in c["endpoints"])
             # 그룹 비용은 soft 페널티 반영값 — 총액과의 합산 정합을 위해서다
             # (병렬 할증 5%는 플랜 수준 근사라 총액에만 명시).
-            shown = round(c["est_cost_usd"] * (1.15 if c["soft_exceeded"] else 1.0), 2)
+            shown = units.round_money(
+                c["est_cost_usd"] * (1.15 if c["soft_exceeded"] else 1.0), unit)
             mark = " ⚠soft 초과" if c["soft_exceeded"] else ""
-            print(f"  그룹{i}({ep_labels}) — ${shown}, peak {c['est_peak_context']:,}{mark}")
+            print(f"  그룹{i}({ep_labels}) — {units.fmt_money(shown, unit)}, "
+                  f"peak {c['est_peak_context']:,}{mark}")
         many = p["n_chunks"] > 1
         print((f"위 {p['n_chunks']}개 그룹을 각각 **새 독립 세션**으로 돌리세요"
                if many else "위 그룹을 **새 독립 세션**으로 돌리세요")
               + " — 세션을 이어가면 비용이 2차로 돌아갑니다. "
-              f"예상 총 ${p['total_cost_usd']}"
+              f"예상 총 {units.fmt_money(p['total_cost_usd'], unit)}"
               + (" (병렬 cache_write 할증 5% 포함)" if args.parallel else "")
-              + (f", 예측구간 ${interval[0]:,.0f}~${interval[1]:,.0f}" if interval else "")
+              + (f", 예측구간 {units.fmt_money(interval[0], unit)}~"
+                 f"{units.fmt_money(interval[1], unit)}" if interval else "")
               + ".")
     if not args.calibration:
         # 자체 캘리브레이션 없이 = 동봉(tainted-spring-auth-user) 계수로 돌린 실행. 캘리브레이션은
