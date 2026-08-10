@@ -1,0 +1,44 @@
+[
+ {
+  "turn": 1,
+  "credits": 0.07651550796019901,
+  "ctx_tokens": 2604,
+  "out_words": 315,
+  "wall_ms": 13164
+ },
+ {
+  "turn": 2,
+  "credits": 0.0786793127694859,
+  "ctx_tokens": 2707,
+  "out_words": 305,
+  "wall_ms": 11417
+ },
+ {
+  "turn": 3,
+  "credits": 0.07442331724709783,
+  "ctx_tokens": 2801,
+  "out_words": 308,
+  "wall_ms": 13243
+ },
+ {
+  "turn": 4,
+  "credits": 0.07800512553897179,
+  "ctx_tokens": 2901,
+  "out_words": 309,
+  "wall_ms": 13199
+ },
+ {
+  "turn": 5,
+  "credits": 0.07898214195688226,
+  "ctx_tokens": 3001,
+  "out_words": 306,
+  "wall_ms": 12572
+ },
+ {
+  "turn": 6,
+  "credits": 0.07843747131011608,
+  "ctx_tokens": 3098,
+  "out_words": 307,
+  "wall_ms": 12728
+ }
+]
