@@ -223,6 +223,47 @@ def _cell_or_reason(runs, dropped_counts, min_runs, file_unit):
     return _cell_from(runs, tp, _med, file_unit), None
 
 
+
+def _build_cells(groups, per_run, dropped, min_runs, file_unit):
+    """(셀 dict, 제외 사유 dict). 산출에서 빠지는 셀은 반드시 사유와 함께 남긴다 —
+    무플래그 drop은 하류에서 원인 불명의 insufficient_calibration으로만 보인다
+    (2026-07-26 감사 #5)."""
+    cells, skipped = {}, {}
+    for key, runs in groups.items():
+        cell_unit = _check_cell_units(key, runs, per_run, file_unit)
+        cell, why = _cell_or_reason(runs, dropped.get(key, {}), min_runs, file_unit)
+        if cell is None:
+            skipped[key] = why
+            continue
+        if cell_unit == units.UNKNOWN:
+            # 과금 모드를 판정하지 못한 run이다 — 하류가 금액을 렌더하지 않도록
+            # 표시한다(키 부재는 레거시 USD를 뜻하므로 명시값으로 남긴다).
+            cell["cost_unit"] = units.UNKNOWN
+        cells[key] = cell
+    return cells, skipped
+
+
+def _harness_mixed(groups):
+    """하네스 혼합 검출(계획 D2) — 계수는 하네스의 함수라 섞이면 오염된다
+    (S0·τ·out_env가 하네스에 지배됨)."""
+    mixed = {}
+    for key, runs in groups.items():
+        hs = sorted({x["harness"] for x in runs})
+        if len(hs) > 1:
+            mixed[key] = hs
+    return mixed
+
+
+def _record_empty_cells(dropped, cells, skipped):
+    """사용 가능 run이 0인 셀(게이트 전멸·트랜스크립트 전멸)은 groups에 없다 — 여기서
+    기록한다. 원장에 등장하지 않는 셀은 기록하지 않는다(의도된 미실험인지 알 수 없다)."""
+    for key, cnt in dropped.items():
+        if key in cells or key in skipped or cnt["usable"] > 0:
+            continue
+        parts = [f"{k}={v}" for k, v in cnt.items() if k != "usable" and v]
+        skipped[key] = f"no_usable_runs({', '.join(parts)})"
+
+
 def calibrate(ledger_path, runs_dir, include=None, min_runs=2, pricing=None):
     rows = _load_ledger(ledger_path)
     # 게이트 통과 run만 — 실패 run은 조기 종료로 비용이 과소해 계수를 오염시킨다.
@@ -240,33 +281,9 @@ def calibrate(ledger_path, runs_dir, include=None, min_runs=2, pricing=None):
     # insufficient_calibration으로만 보인다 (2026-07-26 감사 #5).
     pricing = pricing or PRICING
     file_unit = pricing.get("unit", units.USD)
-    cells, skipped = {}, {}
-    for key, runs in groups.items():
-        cell_unit = _check_cell_units(key, runs, per_run, file_unit)
-        cell, why = _cell_or_reason(runs, dropped.get(key, {}), min_runs, file_unit)
-        if cell is None:
-            skipped[key] = why
-            continue
-        cells[key] = cell
-        if cell_unit == units.UNKNOWN:
-            # 과금 모드를 판정하지 못한 run이다 — 하류가 금액을 렌더하지 않도록
-            # 표시한다(키 부재는 레거시 USD를 뜻하므로 명시값으로 남긴다).
-            cells[key]["cost_unit"] = units.UNKNOWN
-    # 하네스 혼합 검출(계획 D2): 같은 셀에 서로 다른 하네스의 run이 섞이면 계수가
-    # 오염된다 (계수는 하네스의 함수 — S0·τ·out_env가 하네스에 지배됨).
-    harness_mixed = {}
-    for key, runs in groups.items():
-        hs = sorted({x["harness"] for x in runs})
-        if len(hs) > 1:
-            harness_mixed[key] = hs
-
-    # 사용 가능 run이 0인 셀(게이트 전멸·트랜스크립트 전멸)은 groups에 없다 — 여기서 기록.
-    # 원장에 등장하지 않는 셀은 기록하지 않는다 (의도된 미실험인지 알 수 없다).
-    for key, cnt in dropped.items():
-        if key in cells or key in skipped or cnt["usable"] > 0:
-            continue
-        parts = [f"{k}={v}" for k, v in cnt.items() if k != "usable" and v]
-        skipped[key] = f"no_usable_runs({', '.join(parts)})"
+    cells, skipped = _build_cells(groups, per_run, dropped, min_runs, file_unit)
+    harness_mixed = _harness_mixed(groups)
+    _record_empty_cells(dropped, cells, skipped)
     out = {"version": "kn-cal-1", "source": str(ledger_path), "pricing": pricing,
            "alpha_default": 0.5, "cells": cells, "skipped_cells": skipped}
     if harness_mixed:   # 비어 있으면 키를 만들지 않는다 — 동봉 번들 바이트 불변 유지
