@@ -344,6 +344,28 @@ def test_req006_credit_caveats(tmp_path, monkeypatch, capsys):
     assert "환산하지 않는다" in report and "신뢰도" in report
 
 
+def test_req006_unknown_unit_omits_money(tmp_path, monkeypatch, capsys):
+    from kn_estimator import calibrate, cli
+    led, runs = tmp_path / "l.jsonl", tmp_path / "runs"
+    rows = []
+    for n, cost in ((1, 0.03), (4, 0.21)):
+        for rep in (1, 2):
+            rid = f"x{n}_{rep}"
+            rows.append(dict(_credit_run(rid, n, cost, unit="unknown"), rep=rep))
+            _transcript(runs, rid, 2000 * n, turns=2 + n)
+    _write_ledger(led, rows)
+    cal = tmp_path / "cal.json"
+    _run_argv(calibrate, ["--ledger", str(led), "--runs", str(runs),
+                          "--pricing", str(REPO / "src/kn_estimator/data/pricing-kiro-credit.json"),
+                          "--out", str(cal)])
+    root = _spring(tmp_path)
+    _run(monkeypatch, cli, [root, "--label", "analyze", "--model", "kiro-default",
+                            "--calibration", str(cal)])
+    report = (Path(root) / ".kn/kn-report.md").read_text()
+    assert "과금 단위를 판정하지 못했다" in report
+    assert "—" in report and "cr" not in report.split("## 셀")[0].split("예상 총비용")[1][:40]
+
+
 def test_req007_plan_json_credit_keys(tmp_path, monkeypatch, capsys):
     from kn_estimator import cli
     cal = _credit_cal(tmp_path)
@@ -465,6 +487,33 @@ def test_req010_existing_run_preserved(tmp_path, monkeypatch):
         _run(monkeypatch, acp, argv)
     assert "--force" in str(e.value)
     assert (d / "transcript.jsonl").read_text() == "SENTINEL\n"
+
+
+def test_req010_sigterm_cleanup(tmp_path, monkeypatch):
+    """SIGTERM을 받으면 하위 kiro-cli acp를 남기지 않고 비정상 종료한다."""
+    import signal as _sig
+    import subprocess as _sp
+    launcher = tmp_path / "kiro-cli-stub"
+    launcher.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{STUB}" "$@"\n')
+    launcher.chmod(launcher.stat().st_mode | stat.S_IEXEC)
+    script = tmp_path / "runner.py"
+    script.write_text(
+        "import sys\n"
+        f"sys.path.insert(0, {str(REPO / 'src')!r})\n"
+        "from kn_estimator import acp\n"
+        f"sys.argv = ['kn-kiro-acp'] + {_acp_argv(tmp_path, ['--timeout', '60'])!r}\n"
+        "acp.main()\n")
+    env = dict(os.environ, KIRO_CLI_BIN=str(launcher), KN_STUB_MODE="hang")
+    proc = _sp.Popen([sys.executable, str(script)], env=env,
+                     stdout=_sp.DEVNULL, stderr=_sp.DEVNULL)
+    import time as _t
+    _t.sleep(2.0)
+    proc.send_signal(_sig.SIGTERM)
+    rc = proc.wait(timeout=20)
+    assert rc != 0, rc
+    leftover = _sp.run(["pgrep", "-f", "kiro_acp|kiro-cli-stub"],
+                       capture_output=True, text=True).stdout.strip()
+    assert str(launcher) not in leftover
 
 
 # ---- REQ-011 kirocrew --------------------------------------------------------
@@ -606,14 +655,25 @@ def test_req013_calibrate_unit_mismatch(tmp_path):
     led, runs = tmp_path / "l.jsonl", tmp_path / "runs"
     _write_ledger(led, [_credit_run("r1", 1, 0.1)])
     _transcript(runs, "r1", 2000)
-    with pytest.raises(SystemExit):
-        _run_argv(calibrate, ["--ledger", str(led), "--runs", str(runs)])
+    usd = tmp_path / "usd.json"
+    usd.write_text(json.dumps({"unit": "usd", "cache_read_mult": 0.1,
+                               "cache_write_mult": 2.0,
+                               "sonnet": {"input": 3.0, "output": 15.0}}))
+    with pytest.raises(SystemExit) as e:
+        _run_argv(calibrate, ["--ledger", str(led), "--runs", str(runs),
+                              "--pricing", str(usd)])
+    assert "단위" in str(e.value)
 
 
 def test_req014_free_model_name(tmp_path, monkeypatch, capsys):
     from kn_estimator import cli, plan
-    cal = json.loads(_credit_cal(tmp_path).read_text())
-    assert plan.model_w_hard("kiro-default", cal) == 180_000
+    cal_path = _credit_cal(tmp_path)
+    assert plan.model_w_hard("kiro-default", json.loads(cal_path.read_text())) == 180_000
+    root = _spring(tmp_path)
+    _run(monkeypatch, cli, [root, "--label", "analyze", "--model", "kiro-default",
+                            "--calibration", str(cal_path)])
+    plan_json = json.loads((Path(root) / ".kn/kn-plan.json").read_text())
+    assert plan_json["w_hard"] == 180_000
 
 
 def test_req014_unknown_model_lists_keys(tmp_path, monkeypatch, capsys):
@@ -647,9 +707,13 @@ def test_req015_check_pricing_reports(tmp_path, capsys):
     from kn_estimator import calibrate
     runs = tmp_path / "runs"
     _turns_file(runs, "r1", 1.55e-05)
+    before = sorted(x.name for x in (runs / "r1").iterdir())
     _run_argv(calibrate, ["--check-pricing", str(runs)])
     out = capsys.readouterr().out
-    assert "1.55" in out.replace("e-05", "e-05") and "R²" in out or "R2" in out
+    assert "1.55" in out
+    assert "R²" in out
+    # 진단 전용 — 산출물을 만들거나 바꾸지 않는다
+    assert sorted(x.name for x in (runs / "r1").iterdir()) == before
 
 
 def test_req015_check_pricing_warns_on_deviation(tmp_path, capsys):
@@ -674,7 +738,7 @@ def test_req015_missing_turns_reported(tmp_path, capsys):
     _turns_file(runs, "r1", 1.55e-05)
     (runs / "r2").mkdir(parents=True)
     _run_argv(calibrate, ["--check-pricing", str(runs)])
-    assert "1" in capsys.readouterr().out
+    assert "run 디렉터리 1건 건너뜀" in capsys.readouterr().out
 
 
 # ---- REQ-016 / REQ-017 --------------------------------------------------------

@@ -256,6 +256,10 @@ def main(argv=None):
             raise SystemExit("사용자가 취소했다.")
 
     run_id = args.run_id or f"acp_{args.label}-{args.model}-n{args.n}-r{args.rep}"
+    # 크레딧을 쓰기 **전에** 충돌을 잡는다 — 실행 후에 거부하면 실비만 날린다.
+    existing = Path(args.runs_dir) / run_id / "transcript.jsonl"
+    if existing.exists() and not args.force:
+        raise SystemExit(f"산출물이 이미 있다: {existing.parent} — 덮어쓰려면 --force를 쓰라.")
     client = _Client(os.getcwd(), args.timeout)
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, lambda *_: (client.close(), sys.exit(130)))

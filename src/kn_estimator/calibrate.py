@@ -209,6 +209,10 @@ def calibrate(ledger_path, runs_dir, include=None, min_runs=2, pricing=None):
             cells[key]["out_approx"] = any(oa)
         if om:            # 조건부 키 — 기존 번들 바이트 불변 유지
             cells[key]["out_missing"] = True
+        if cell_unit == units.UNKNOWN:
+            # 과금 모드를 판정하지 못한 run이다 — 하류가 금액을 렌더하지 않도록
+            # 표시한다(키 부재는 레거시 USD를 뜻하므로 명시값으로 남긴다).
+            cells[key]["cost_unit"] = units.UNKNOWN
     # 하네스 혼합 검출(계획 D2): 같은 셀에 서로 다른 하네스의 run이 섞이면 계수가
     # 오염된다 (계수는 하네스의 함수 — S0·τ·out_env가 하네스에 지배됨).
     harness_mixed = {}

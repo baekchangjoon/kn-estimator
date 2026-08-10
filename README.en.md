@@ -160,7 +160,7 @@ kn-estimate <project_root> [options]
 | `--targets <file\|->` | — | Supply the target list directly (instead of the scanner). One per line; `-` = stdin (text only); `.json` = `[{id, w?, group?}]` precision form |
 | `--n <count>` | — | Count only, no list — N synthetic targets with uniform w (exactly one of `project_root`·`--targets`·`--n`) |
 | `--label <name>` | template | Task label — the first half of the cell name (free string; bundled labels: `template`\|`flat`) |
-| `--model opus\|sonnet\|haiku` | sonnet | Target model (uncalibrated cells are reported as `insufficient_calibration`) |
+| `--model <name>` | sonnet | Target model — a key in the price table (free string). The bundled USD table has `opus\|sonnet\|haiku`; the credit table has `kiro-default` |
 | `--groups` | off | Print the cost-optimal batches as runnable "groupN(EP, …)" instructions |
 | `--pricing <path\|name>` | from calibration | Replace the price table — bundled `kiro-credit` (measured Kiro credits) or your own file |
 | `--calibration <path\|name>` | bundled (auth-user) | Calibration file path or a bundled name (`petclinic`\|`community`\|`auth-user`) |

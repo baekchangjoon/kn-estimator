@@ -30,10 +30,17 @@ def round_money(value, unit):
     return round(value, _ROUND.get(unit, _DEFAULT_ROUND))
 
 
-def fmt_money(value, unit):
-    """사람용 금액 문자열. usd만 통화기호를 쓴다."""
+def fmt_money(value, unit, usd_spec=",.2f"):
+    """사람용 금액 문자열. usd만 통화기호를 쓴다.
+
+    `usd_spec`은 USD 경로의 포맷을 호출부가 기존 그대로 유지하기 위한 것이다 —
+    리포트 골든이 바이트 불변이어야 하므로 일괄 2자리로 바꾸면 안 된다
+    (예: 예측구간은 원래 `,.0f`, 매트릭스는 원시 float 표기였다).
+    """
+    if unit == UNKNOWN:
+        return "—"          # 단위 미상 — 금액을 렌더하면 오독된다
     if unit == USD:
-        return f"${value:,.2f}"
+        return f"${value}" if usd_spec is None else f"${value:{usd_spec}}"
     return f"{value:,.4f} {_SUFFIX.get(unit, unit)}"
 
 
