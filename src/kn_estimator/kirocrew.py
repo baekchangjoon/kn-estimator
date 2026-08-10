@@ -43,6 +43,29 @@ def default_dir():
     return Path(home) if home else Path.home() / ".kiro/crew"
 
 
+def _scan_shard(shard, slot, all_slots):
+    """샤드 1개 → (턴 리스트, 스킵 건수). 파싱 불가 줄과 수치 결손을 함께 센다."""
+    turns, skipped = [], 0
+    for line in shard.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            skipped += 1
+            continue
+        if not isinstance(rec, dict) or rec.get("_type") != "tokens":
+            continue
+        all_slots.add(rec.get("slot"))
+        turn = _turn_of(rec, slot, shard.stem)
+        if turn is _SKIP:
+            skipped += 1
+        elif turn is not None:
+            turns.append(turn)
+    return turns, skipped
+
+
 def load_slot(base_dir, slot):
     """(턴 리스트, 스킵된 줄 수, 걸친 날짜 수).
 
@@ -54,23 +77,9 @@ def load_slot(base_dir, slot):
                          "(--kirocrew-dir 또는 KIROCREW_HOME으로 지정 가능)")
     turns, skipped, all_slots = [], 0, set()
     for shard in sorted(tokens_dir.glob("*.jsonl")):
-        for line in shard.read_text(encoding="utf-8", errors="replace").splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                rec = json.loads(line)
-            except ValueError:
-                skipped += 1
-                continue
-            if not isinstance(rec, dict) or rec.get("_type") != "tokens":
-                continue
-            all_slots.add(rec.get("slot"))
-            turn = _turn_of(rec, slot, shard.stem)
-            if turn is _SKIP:
-                skipped += 1
-            elif turn is not None:
-                turns.append(turn)
+        found, n_skip = _scan_shard(shard, slot, all_slots)
+        turns += found
+        skipped += n_skip
     if not turns:
         known = ", ".join(sorted(s for s in all_slots if s)) or "없음"
         raise SystemExit(f"kirocrew 원장에 슬롯 '{slot}'의 per_turn 레코드가 없다 — "
