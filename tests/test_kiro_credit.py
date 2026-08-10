@@ -363,7 +363,8 @@ def test_req006_unknown_unit_omits_money(tmp_path, monkeypatch, capsys):
                             "--calibration", str(cal)])
     report = (Path(root) / ".kn/kn-report.md").read_text()
     assert "과금 단위를 판정하지 못했다" in report
-    assert "—" in report and "cr" not in report.split("## 셀")[0].split("예상 총비용")[1][:40]
+    total_line = next(l for l in report.splitlines() if l.startswith("- 예상 총비용:"))
+    assert "—" in total_line and "$" not in total_line and " cr" not in total_line
 
 
 def test_req007_plan_json_credit_keys(tmp_path, monkeypatch, capsys):
@@ -503,17 +504,44 @@ def test_req010_sigterm_cleanup(tmp_path, monkeypatch):
         "from kn_estimator import acp\n"
         f"sys.argv = ['kn-kiro-acp'] + {_acp_argv(tmp_path, ['--timeout', '60'])!r}\n"
         "acp.main()\n")
-    env = dict(os.environ, KIRO_CLI_BIN=str(launcher), KN_STUB_MODE="hang")
+    pidfile = tmp_path / "stub.pid"
+    env = dict(os.environ, KIRO_CLI_BIN=str(launcher), KN_STUB_MODE="hang",
+               KN_STUB_PIDFILE=str(pidfile))
     proc = _sp.Popen([sys.executable, str(script)], env=env,
                      stdout=_sp.DEVNULL, stderr=_sp.DEVNULL)
     import time as _t
-    _t.sleep(2.0)
+    for _ in range(100):                       # 스텁이 PID를 남길 때까지
+        if pidfile.exists():
+            break
+        _t.sleep(0.1)
+    assert pidfile.exists(), "스텁이 기동되지 않았다"
+    child = int(pidfile.read_text())
     proc.send_signal(_sig.SIGTERM)
     rc = proc.wait(timeout=20)
     assert rc != 0, rc
-    leftover = _sp.run(["pgrep", "-f", "kiro_acp|kiro-cli-stub"],
-                       capture_output=True, text=True).stdout.strip()
-    assert str(launcher) not in leftover
+    # 그 자식이 실제로 죽었는지를 PID로 확인한다 — pgrep 문자열 비교는 PID만
+    # 출력해 항상 참이 되어 무의미했다(2026-08-10 코드 리뷰).
+    for _ in range(50):
+        try:
+            os.kill(child, 0)
+        except ProcessLookupError:
+            break
+        _t.sleep(0.1)
+    else:
+        os.kill(child, _sig.SIGKILL)           # 테스트가 좀비를 남기지 않게 정리
+        raise AssertionError(f"하위 kiro-cli 프로세스 {child}가 살아남았다")
+
+
+def test_req010_force_overwrites(tmp_path, monkeypatch, capsys):
+    """--force는 실제로 덮어써야 한다 — 극성이 뒤집히면 --force가 --force를 요구한다."""
+    from kn_estimator import acp
+    _stub_env(monkeypatch, tmp_path, "normal")
+    d = tmp_path / "runs/fixed"
+    d.mkdir(parents=True)
+    (d / "transcript.jsonl").write_text("STALE\n")
+    _run(monkeypatch, acp, _acp_argv(tmp_path, ["--run-id", "fixed", "--force"]))
+    assert "STALE" not in (d / "transcript.jsonl").read_text()
+    assert _ledger_rows(tmp_path / "l.jsonl")[0]["cost"] > 0
 
 
 # ---- REQ-011 kirocrew --------------------------------------------------------
@@ -777,3 +805,19 @@ def test_req017_usd_precision_unchanged(tmp_path, capsys):
     _run_argv(calibrate, ["--ledger", str(led), "--runs", str(runs), "--out", str(out)])
     costs = next(iter(json.loads(out.read_text())["cells"].values()))["measured_costs"]
     assert all(round(c, 2) == c for c in costs)
+
+
+def test_sources_parse_under_min_python():
+    """선언된 최소 파이썬(3.9) 문법으로 전 소스가 파싱돼야 한다.
+
+    CI는 3.12만 돌려서 PEP 701(f-string 내 같은 따옴표 중첩) 같은 신문법이
+    조용히 들어올 수 있다 — 실제로 한 번 들어왔다(2026-08-10 코드 리뷰).
+    """
+    import ast
+    bad = []
+    for f in sorted((REPO / "src/kn_estimator").rglob("*.py")):
+        try:
+            ast.parse(f.read_text(encoding="utf-8"), feature_version=(3, 9))
+        except SyntaxError as e:
+            bad.append(f"{f.name}:{e.lineno} {e.msg}")
+    assert not bad, bad

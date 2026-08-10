@@ -267,8 +267,11 @@ def check_pricing(runs_dir, pricing_spec=None, min_samples=4, tol=0.25):
     출력이 함께 자라면 단변량 분해가 q_out 효과를 q_in에 흡수하므로, 상관계수를
     함께 출력하고 높으면 신뢰도 경고를 낸다.
     """
+    runs_path = Path(runs_dir)
+    if not runs_path.is_dir():
+        raise SystemExit(f"--check-pricing 경로가 디렉터리가 아니거나 없다: {runs_path}")
     turns, skipped = [], 0
-    for d in sorted(Path(runs_dir).iterdir()):
+    for d in sorted(runs_path.iterdir()):
         f = d / "turns.json"
         if not f.is_file():
             skipped += 1
@@ -282,13 +285,20 @@ def check_pricing(runs_dir, pricing_spec=None, min_samples=4, tol=0.25):
     if not turns:
         print("경고: 회귀할 턴이 없다 — kn-kiro-acp로 파일럿을 실행하라.")
         return
-    pricing = units.load_pricing(pricing_spec or "kiro-credit")
-    model_entry = next((v for k, v in pricing.items()
-                        if isinstance(v, dict)
-                        and isinstance(v.get("input"), (int, float))
-                        and not isinstance(v.get("input"), bool)), None)
-    if model_entry is None:
+    spec = pricing_spec or "kiro-credit"
+    pricing = units.load_pricing(spec)
+    models = [(k, v) for k, v in pricing.items()
+              if isinstance(v, dict) and isinstance(v.get("input"), (int, float))
+              and not isinstance(v.get("input"), bool)]
+    if not models:
         raise SystemExit("가격표에 수치 단가를 가진 모델 항목이 없다.")
+    if len(models) > 1:
+        raise SystemExit(
+            f"가격표 '{spec}'에 모델이 여럿이라 기준을 정할 수 없다 "
+            f"({', '.join(k for k, _ in models)}) — 단일 모델 가격표를 지정하라.")
+    model_key, model_entry = models[0]
+    # 어떤 표의 어떤 모델과 비교했는지 밝힌다 — 안 밝히면 진단값을 해석할 수 없다.
+    print(f"기준 가격표: {spec} / 모델 {model_key} (단위 {pricing.get('unit', 'usd')})")
     ref_in = model_entry["input"] * model_entry.get(
         "cache_read_mult", pricing.get("cache_read_mult", 1.0)) / 1e6
     ref_out = model_entry["output"] / 1e6

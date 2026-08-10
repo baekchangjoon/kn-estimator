@@ -56,6 +56,9 @@ def main():
     if sys.argv[1:2] != ["acp"]:
         sys.stderr.write("stub: expected 'acp' subcommand\n")
         return 2
+    pidfile = os.environ.get("KN_STUB_PIDFILE")
+    if pidfile:
+        Path(pidfile).write_text(str(os.getpid()))
     if MODE == "crash":
         sys.stderr.write("stub: fatal init failure (simulated)\n")
         return 9

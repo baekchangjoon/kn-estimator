@@ -48,8 +48,15 @@ def load_slot(base_dir, slot):
                 continue
             if rec.get("phase") != PHASE:
                 continue
-            turns.append({"credits": float(rec.get("credits") or 0.0),
-                          "context_used": int(rec.get("context_used") or 0),
+            try:
+                credits = float(rec["credits"])
+                context_used = int(rec["context_used"])
+            except (KeyError, TypeError, ValueError):
+                # 결측·비수치를 0으로 바꾸면 크레딧이 조용히 줄고 컨텍스트가
+                # 0인 턴이 생겨 계수가 붕괴한다 — 스킵하고 건수를 보고한다.
+                skipped += 1
+                continue
+            turns.append({"credits": credits, "context_used": context_used,
                           "duration_ms": int(rec.get("duration_ms") or 0),
                           "ts": str(rec.get("ts") or ""),
                           "date": shard.stem})

@@ -190,7 +190,10 @@ def detect_billing(value):
     무의미하므로 단위를 원장에 남겨 하류가 섞지 못하게 한다.
     """
     mi = (value or {}).get("model_info") or {}
-    if mi.get("rate_unit") == "Credit":
+    rate_unit = str(mi.get("rate_unit") or "").strip().lower()
+    if rate_unit in ("credit", "credits"):
+        # 대소문자·복수형 변형을 모두 잡는다 — 정확 일치만 보면 "Credits"가
+        # 모델명 힌트로 새어나가 크레딧 대화를 usd로 오기록한다.
         return units.CREDIT
     model_id = str(mi.get("model_id") or "").lower()
     if any(h in model_id for h in _BEDROCK_HINTS):
@@ -290,6 +293,12 @@ def main(argv=None):
               "kn-kiro-acp 라이브 러너를 쓰라.", file=sys.stderr)
 
     if args.kirocrew_slot:
+        if args.cost_unit and args.cost_unit != units.CREDIT:
+            raise SystemExit(f"--kirocrew-slot은 크레딧 원장이라 --cost-unit "
+                             f"{args.cost_unit}과 함께 쓸 수 없다.")
+        if args.sessions_jsonl or args.conversation or args.latest:
+            raise SystemExit("--kirocrew-slot은 다른 입력 소스(--sessions-jsonl, "
+                             "conversation_id, --latest)와 함께 쓸 수 없다.")
         return _from_kirocrew(args, cost)
 
     if args.sessions_jsonl:
