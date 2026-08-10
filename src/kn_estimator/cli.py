@@ -237,9 +237,12 @@ def main():
     if args.pricing:
         cal = {**cal, "pricing": units.load_pricing(args.pricing)}
     unit = units.unit_of(cal)
-    if args.model not in cal["pricing"] or not isinstance(cal["pricing"][args.model], dict):
-        keys = sorted(k for k, v in cal["pricing"].items()
-                      if isinstance(v, dict) and "input" in v)
+    def _is_model(v):
+        return (isinstance(v, dict) and isinstance(v.get("input"), (int, float))
+                and not isinstance(v.get("input"), bool))
+
+    if not _is_model(cal["pricing"].get(args.model)):
+        keys = sorted(k for k, v in cal["pricing"].items() if _is_model(v))
         raise SystemExit(f"가격표에 모델 '{args.model}'이 없다 — 가용: {', '.join(keys)}")
 
     generic = args.project_root is None
