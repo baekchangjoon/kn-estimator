@@ -35,12 +35,13 @@ def _turn(pct=None, tokens=None, prompt=None, assistant_bytes=400):
 
 
 def _conversation(cid, cwd, turns, created=1_784_000_000_000, wall_ms=120_000,
-                  window=WINDOW, drop_keys=()):
+                  window=WINDOW, drop_keys=(), rate_unit="Credit",
+                  model_id="auto"):
     value = {"conversation_id": cid, "history": turns,
              # 실DB 실측 스키마(2026-08-10): model_info에는 rate_unit/rate_multiplier/
              # model_id도 있다. 과금 모드 판별이 이 키들을 읽는다.
-             "model_info": {"model_name": "auto", "model_id": "auto",
-                            "rate_unit": "Credit", "rate_multiplier": 1.0,
+             "model_info": {"model_name": "auto", "model_id": model_id,
+                            "rate_unit": rate_unit, "rate_multiplier": 1.0,
                             "context_window_tokens": window}}
     for k in drop_keys:
         value.pop(k, None)
@@ -141,7 +142,7 @@ def test_req004_ledger_line_fields(tmp_path):
     db = _make_db(tmp_path, [_conversation(cid, "/w/myback", _pct_turns(4),
                                            wall_ms=95_500)])
     _run_cli("--db", str(db), "eeee5555", "--label", "template", "--model", "sonnet",
-             "--n", "2", "--rep", "1", "--gate", "pass", "--cost", "0.5",
+             "--n", "2", "--rep", "1", "--gate", "pass", "--cost", "0.5", "--cost-unit", "usd",
              "--runs-dir", str(tmp_path / "runs"),
              "--ledger", str(tmp_path / "ledger.jsonl"))
     row = json.loads((tmp_path / "ledger.jsonl").read_text().splitlines()[0])
@@ -213,10 +214,14 @@ def test_req007_kiro_pilot_loop_end_to_end(tmp_path, monkeypatch, capsys):
     """합성 sqlite의 크기가 다른 run 2개 → 변환 → kn-calibrate 셀 산출(out_approx
     포함) → kn-estimate --calibration 완주."""
     db = _make_db(tmp_path, [
+        # 이 테스트는 변환 기전(트랜스크립트·계수 산출)을 보는 것이라 USD 경로로
+        # 고정한다 — 크레딧 경로의 단위 규칙은 test_kiro_credit.py가 다룬다.
         _conversation("11117777-0000-0000-0000-000000000007", "/w/p",
-                      _pct_turns(5, 1.0, 0.5), wall_ms=60_000),
+                      _pct_turns(5, 1.0, 0.5), wall_ms=60_000,
+                      rate_unit="Token", model_id="anthropic.claude-sonnet"),
         _conversation("22228888-0000-0000-0000-000000000008", "/w/p",
-                      _pct_turns(11, 1.0, 1.0), wall_ms=180_000),
+                      _pct_turns(11, 1.0, 1.0), wall_ms=180_000,
+                      rate_unit="Token", model_id="anthropic.claude-sonnet"),
     ])
     for cid8, n, rep in (("11117777", 1, 1), ("22228888", 3, 1)):
         _run_cli("--db", str(db), cid8, "--label", "template", "--model", "sonnet",
@@ -278,7 +283,8 @@ def test_req009_cost_default_zero_warns(tmp_path, capsys):
     err = capsys.readouterr().err
     assert "cost" in err.lower() or "비용" in err
     row = json.loads((tmp_path / "ledger.jsonl").read_text().splitlines()[0])
-    assert row["cost_usd"] == 0
+    # REQ-002(2026-08-10): 0은 "공짜"라는 거짓 측정이라 필드를 남기지 않는다.
+    assert "cost_usd" not in row and "cost" not in row
 
 
 # ---- REQ-010: run-id 오버라이드 -----------------------------------------------
@@ -314,6 +320,8 @@ def test_req011_sessions_jsonl_fallback_ledger_only(tmp_path):
     ev.write_text("\n".join(json.dumps(l, ensure_ascii=False) for l in lines))
     _run_cli("--sessions-jsonl", str(ev), "--label", "template", "--model", "sonnet",
              "--n", "1", "--rep", "1", "--gate", "pass", "--cost", "1",
+             # REQ-001(2026-08-10): 이 경로엔 model_info가 없어 단위 자동 판별 불가.
+             "--cost-unit", "usd",
              "--run-id", "fallback-r1",
              "--runs-dir", str(tmp_path / "runs"),
              "--ledger", str(tmp_path / "ledger.jsonl"))
