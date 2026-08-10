@@ -10,14 +10,30 @@ def _cell(cal, label, mdl):
     return cal["cells"].get(f"{label}/{mdl}")
 
 
+
+def _pricing_for(cal, mdl):
+    """모델의 유효 단가 — 모델별 배수 오버라이드가 있으면 그것이 전역 기본을 이긴다.
+
+    Kiro 크레딧은 별도 캐시 쓰기 단가가 없어 `cache_write_mult: 0`을 쓴다
+    (research/kiro-credit-2026-08-10). USD 번들은 오버라이드가 없어 현행과 동일하다.
+    """
+    pricing = cal["pricing"]
+    entry = pricing.get(mdl)
+    if entry is None:
+        keys = sorted(k for k, v in pricing.items() if isinstance(v, dict) and "input" in v)
+        raise SystemExit(f"가격표에 모델 '{mdl}'이 없다 — 가용: {', '.join(keys) or '없음'}")
+    return {"input": entry["input"], "output": entry["output"],
+            "cache_read_mult": entry.get("cache_read_mult", pricing["cache_read_mult"]),
+            "cache_write_mult": entry.get("cache_write_mult", pricing["cache_write_mult"])}
+
 def simulate_chunk(cal, label, mdl, w_hats, alpha=None):
     c = _cell(cal, label, mdl)
     if c is None:
         return {"status": "insufficient_calibration"}
     alpha = cal.get("alpha_default", 0.5) if alpha is None else alpha
-    p = cal["pricing"][mdl]
-    p_cr = p["input"] * cal["pricing"]["cache_read_mult"] / 1e6
-    p_cw = p["input"] * cal["pricing"]["cache_write_mult"] / 1e6
+    p = _pricing_for(cal, mdl)
+    p_cr = p["input"] * p["cache_read_mult"] / 1e6
+    p_cw = p["input"] * p["cache_write_mult"] / 1e6
     p_out = p["output"] / 1e6
 
     ctx = c["S0"]

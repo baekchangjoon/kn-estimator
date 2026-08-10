@@ -4,7 +4,7 @@
 → 파티션 전체를 시뮬레이션해 총비용 평가 → W_target 그리드에서 최소 선택.
 벽은 이층: W_hard(모델 상한, 위반 불가) / W_soft(품질 정책, 초과 시 패널티·경고).
 """
-from . import model
+from . import model, units
 
 W_HARD_DEFAULT = 900_000     # 1M 윈도우 - 여유분
 W_SOFT_DEFAULT = 330_000     # 동봉(캠페인) 캘리브레이션 세대의 게이트 통과 세션 컨텍스트
@@ -19,8 +19,23 @@ MODEL_CONTEXT_WINDOW = {"opus": 1_000_000, "sonnet": 1_000_000, "haiku": 200_000
 W_HARD_WINDOW_FRACTION = 0.9   # 900_000 = 1M × 0.9 — 기존 기본값과 동일한 여유율
 
 
-def model_w_hard(mdl):
-    return int(MODEL_CONTEXT_WINDOW.get(mdl, 1_000_000) * W_HARD_WINDOW_FRACTION)
+def model_w_hard(mdl, cal=None):
+    """모델 상한 벽 — 가격표의 context_window가 최우선.
+
+    미지 모델을 조용히 1M으로 가정하면 실행 불가능한 플랜이 나온다: Kiro ACP의
+    실측 창은 200K인데 1M을 가정하면 벽이 5배 커진다(2026-08-10 실측). 창 정보가
+    아예 없으면 추정하지 않고 죽는다.
+    """
+    entry = ((cal or {}).get("pricing") or {}).get(mdl)
+    window = entry.get("context_window") if isinstance(entry, dict) else None
+    if window is None:
+        window = MODEL_CONTEXT_WINDOW.get(mdl)
+    if window is None:
+        raise SystemExit(
+            f"모델 '{mdl}'의 컨텍스트 창을 알 수 없다 — 가격표에 "
+            '"context_window"를 넣거나 알려진 모델명(' +
+            ", ".join(sorted(MODEL_CONTEXT_WINDOW)) + ")을 쓰라.")
+    return int(window * W_HARD_WINDOW_FRACTION)
 
 
 def _controller_groups(slices):
@@ -66,8 +81,9 @@ def build_plan(slices, cal, label="template", mdl="sonnet",
     cell = cal["cells"].get(f"{label}/{mdl}")
     if cell is None:
         return {"status": "insufficient_calibration", "label": label, "model": mdl}
+    unit = units.unit_of(cal)
     requested_w_hard = w_hard
-    w_hard = min(w_hard, model_w_hard(mdl))
+    w_hard = min(w_hard, model_w_hard(mdl, cal))
     # W_soft가 유효 W_hard보다 크면 용량 계산이 hard 벽 위반 청크만 만들어 전 후보가
     # 죽는다 (1M 모델 기준으로 조정한 --w-soft를 haiku에 물려주는 흔한 경로). 캡한다.
     w_soft = min(w_soft, w_hard)
@@ -91,7 +107,7 @@ def build_plan(slices, cal, label="template", mdl="sonnet",
             total += sim["cost_usd"] * soft_penalty
             wall = max(wall, sim["wall_s"]) if parallel else wall + sim["wall_s"]
             chunks.append({"endpoints": part, "n_endpoints": len(part),
-                           "est_cost_usd": round(sim["cost_usd"], 2),
+                           "est_cost_usd": units.round_money(sim["cost_usd"], unit),
                            "est_peak_context": int(sim["peak_context"]),
                            "soft_exceeded": sim["peak_context"] > w_soft,
                            "est_wall_s": int(sim["wall_s"])})
@@ -100,7 +116,7 @@ def build_plan(slices, cal, label="template", mdl="sonnet",
         if parallel:  # 병렬은 청크마다 프리픽스 cache_write 재발생 — 근사 할증
             total *= 1.05
         if best is None or total < best["total_cost_usd"]:
-            best = {"w_target_frac": frac, "total_cost_usd": round(total, 2),
+            best = {"w_target_frac": frac, "total_cost_usd": units.round_money(total, unit),
                     "total_wall_s": int(wall), "n_chunks": len(chunks),
                     "chunks": chunks}
     if best is None:
@@ -109,7 +125,7 @@ def build_plan(slices, cal, label="template", mdl="sonnet",
         # 상향은 no-op이므로 그 권고를 내면 사용자가 막다른 길을 돈다.
         # 병목 판정은 "요청값이 캡 이상인가"다 — 캡과 같은 값을 명시한 경우도
         # 상향은 no-op이므로 (w_hard < requested 비교로는 이 경계가 새어나간다).
-        if requested_w_hard >= model_w_hard(mdl):
+        if requested_w_hard >= model_w_hard(mdl, cal):
             advice = (f"유효 w_hard는 모델 윈도우 캡({w_hard:,})이라 --w-hard 상향은 "
                       "무효다 — 컨텍스트 윈도우가 더 큰 모델을 지정하라.")
         else:
@@ -135,9 +151,9 @@ def cost_coefficients(cal, label, mdl):
     cell = cal["cells"].get(f"{label}/{mdl}")
     if cell is None:
         return None
-    p = cal["pricing"][mdl]
-    p_cr = p["input"] * cal["pricing"]["cache_read_mult"] / 1e6
-    p_cw = p["input"] * cal["pricing"]["cache_write_mult"] / 1e6
+    p = model._pricing_for(cal, mdl)
+    p_cr = p["input"] * p["cache_read_mult"] / 1e6
+    p_cw = p["input"] * p["cache_write_mult"] / 1e6
     p_out = p["output"] / 1e6
     env = cell["S0"] + cell["delta_env"]
     return {"a": (p_cr * cell["tau_env"] * (cell["S0"] + cell["delta_env"] / 2)
