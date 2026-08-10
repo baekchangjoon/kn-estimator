@@ -231,38 +231,51 @@ def _outlier_message(sls, noun):
             "과소추정 위험이 있어 별도 라벨로 분리 측정을 권장합니다.")
 
 
+def _pricing_note(args):
+    """`--pricing`으로 가격표를 덮어썼음을 알리는 머리말 줄(없으면 빈 목록)."""
+    if not args.pricing:
+        return []
+    return [f"> 가격표: `--pricing {args.pricing}`가 캘리브레이션의 pricing을 "
+            "덮어썼다.", ""]
+
+
+def _head_generic(args, ctx):
+    """범용 소스 머리말 — 소스 표기와 w 분포(또는 균일 가정)."""
+    (cal, p, n, unit, noun, noun_short, generic, src_label, meta, uniform_w,
+     w_source, tertiles, ws, unresolved, interval, k_star, curve, controllers,
+     matrix, outlier_msg, unit_notes, sls, w_soft) = ctx
+    src_disp = (f"({src_label}, {n}건)" if src_label == "stdin"
+                else f"({src_label})" if src_label.startswith("--n ")
+                else f"`{src_label}`")
+    lines = [
+        "# kn-estimator 보고서", "",
+        _disclaimer(unit), "",
+        *_pricing_note(args),
+        f"- 대상: {src_disp}",
+        f"- **N = {n}** {noun}"]
+    if uniform_w:
+        note = meta.get("uniform_note")
+        lines.append(f"- w: 균일 가정{f' ({note})' if note else ''}")
+    else:
+        lines.append(f"- w 분포: p33={tertiles[0]:,.0f} / p66={tertiles[1]:,.0f} "
+                     f"/ max={ws[-1]:,.0f} tokens (상대 비교용)")
+    return lines
+
+
 def _report_head(args, ctx):
     """리포트 머리말 — 소스(스캐너/범용)별 대상·N·w 줄."""
     (cal, p, n, unit, noun, noun_short, generic, src_label, meta, uniform_w,
      w_source, tertiles, ws, unresolved, interval, k_star, curve, controllers,
      matrix, outlier_msg, unit_notes, sls, w_soft) = ctx
     if generic:
-        src_disp = (f"({src_label}, {n}건)" if src_label == "stdin"
-                    else f"({src_label})" if src_label.startswith("--n ")
-                    else f"`{src_label}`")
-        lines = [
-            "# kn-estimator 보고서", "",
-            _disclaimer(unit), "",
-            *( [f"> 가격표: `--pricing {args.pricing}`가 캘리브레이션의 pricing을 "
-                "덮어썼다.", ""] if args.pricing else []),
-            f"- 대상: {src_disp}",
-            f"- **N = {n}** {noun}"]
-        if uniform_w:
-            note = meta.get("uniform_note")
-            lines.append(f"- w: 균일 가정{f' ({note})' if note else ''}")
-        else:
-            lines.append(f"- w 분포: p33={tertiles[0]:,.0f} / p66={tertiles[1]:,.0f} "
-                         f"/ max={ws[-1]:,.0f} tokens (상대 비교용)")
-    else:
-        lines = [
-            "# kn-estimator 보고서", "",
-            _disclaimer(unit, scanner=True), "",
-            *( [f"> 가격표: `--pricing {args.pricing}`가 캘리브레이션의 pricing을 "
-                "덮어썼다.", ""] if args.pricing else []),
-            f"- 대상: `{args.project_root}`",
-            f"- **N = {n}** 엔드포인트 (미해결 슬라이스 {unresolved}건 = {unresolved/n:.0%} — 중앙값 prior 적용)",
-            f"- w 분포: p33={tertiles[0]:,} / p66={tertiles[1]:,} / max={ws[-1]:,} tokens (상대 비교용)"]
-    return lines
+        return _head_generic(args, ctx)
+    return [
+        "# kn-estimator 보고서", "",
+        _disclaimer(unit, scanner=True), "",
+        *_pricing_note(args),
+        f"- 대상: `{args.project_root}`",
+        f"- **N = {n}** 엔드포인트 (미해결 슬라이스 {unresolved}건 = {unresolved/n:.0%} — 중앙값 prior 적용)",
+        f"- w 분포: p33={tertiles[0]:,} / p66={tertiles[1]:,} / max={ws[-1]:,} tokens (상대 비교용)"]
 
 
 def _report_plan(args, ctx):
@@ -310,68 +323,81 @@ def _report_plan(args, ctx):
     return lines
 
 
-def _report_sections(args, ctx):
-    """그룹 단위·w 상위 10·한계 고지 — 소스별로 갈린다."""
+def _sections_generic(ctx):
+    """범용 소스: 그룹 단위·w 상위 10·한계 고지."""
     (cal, p, n, unit, noun, noun_short, generic, src_label, meta, uniform_w,
      w_source, tertiles, ws, unresolved, interval, k_star, curve, controllers,
      matrix, outlier_msg, unit_notes, sls, w_soft) = ctx
     lines = []
-    if generic:
-        if controllers:
-            lines += ["", "## 그룹 단위", "",
-                      "| 그룹 | n | Σw (tokens) | 배정 청크 |", "|---|---|---|---|"]
-            for name in sorted(controllers, key=lambda c: -controllers[c]["n"]):
-                info = controllers[name]
-                lines.append(f"| {name} | {info['n']} | {info['w_tokens']:,.0f} "
-                             f"| {', '.join(f'#{i}' for i in info['chunks'])} |")
-        if not uniform_w:
-            top = sorted(sls, key=lambda s: -s["w_tokens"])[:10]
-            w_note = ("> w는 파일 크기(bytes/4)다 — 분기 수 등 복잡도는 반영하지 않는다."
-                      if w_source == "file" else
-                      "> w는 사용자 제공값이다 — 상대 비교로만 쓰인다.")
-            lines += ["", f"## w 상위 10 {noun}", "", w_note, "",
-                      "| 대상 | w (tokens) |", "|---|---|"]
-            for s in top:
-                lines.append(f"| {_display(s)} | {s['w_tokens']:,.0f} |")
-        w_limit = {"file": "- w는 파일 크기(bytes/4)만 반영하고 복잡도(분기 수 등)는 미반영.",
-                   "json": "- w는 사용자 제공값이다 — 검증 없이 상대 비교에만 쓰인다.",
-                   "uniform": "- w는 균일 가정이다 — 상대 배분에 영향 없음."}[w_source]
-        lines += ["", "## 한계 고지", "",
-                  _LIM_VARIANCE,
-                  w_limit,
-                  _LIM_W_RELATIVE,
-                  f"- 캘리브레이션 버전: {cal['version']} (N=8 관측 기반 — 대규모 N 외삽 미검증).",
-                  "- 캘리브레이션의 n과 이 목록의 N은 **같은 단위**로 세어져야 한다"
-                  " (단위 일관성 계약 — docs/CONCEPTS.md).",
-                  _LIM_UNCAL]
-    else:
-        lines += ["", "## 컨트롤러 단위", "",
-                  "> n·Σw·배정 청크는 컨트롤러별로 산출하지만, 비용 계수(a,b,c)는 셀 전역"
-                  " 하나다 — 컨트롤러 소속의 분산 설명력 검정(research/unit_variance.py)에서"
-                  " 실질 검정 가능한 케이스(petclinic 2건)가 유의하지 않았고(p=0.079, 0.341),"
-                  " 나머지는 표본 구조상 검정 불가·검정력 없음이었다.", "",
-                  "| 컨트롤러 | n (EP) | Σw (tokens) | 배정 청크 |", "|---|---|---|---|"]
+    if controllers:
+        lines += ["", "## 그룹 단위", "",
+                  "| 그룹 | n | Σw (tokens) | 배정 청크 |", "|---|---|---|---|"]
         for name in sorted(controllers, key=lambda c: -controllers[c]["n"]):
             info = controllers[name]
-            lines.append(f"| {name} | {info['n']} | {info['w_tokens']:,} "
+            lines.append(f"| {name} | {info['n']} | {info['w_tokens']:,.0f} "
                          f"| {', '.join(f'#{i}' for i in info['chunks'])} |")
+    if not uniform_w:
         top = sorted(sls, key=lambda s: -s["w_tokens"])[:10]
-        lines += ["", "## 슬라이스 크기 상위 10 엔드포인트", "",
-                  "> w는 **코드 크기**(bytes/4)다 — 분기 수 등 복잡도는 반영하지 않는다.", "",
-                  "| Endpoint | w (tokens) | external | unresolved |", "|---|---|---|---|"]
+        w_note = ("> w는 파일 크기(bytes/4)다 — 분기 수 등 복잡도는 반영하지 않는다."
+                  if w_source == "file" else
+                  "> w는 사용자 제공값이다 — 상대 비교로만 쓰인다.")
+        lines += ["", f"## w 상위 10 {noun}", "", w_note, "",
+                  "| 대상 | w (tokens) |", "|---|---|"]
         for s in top:
-            e = s["endpoint"]
-            lines.append(f"| {e['method']} {e['path']} | {s['w_tokens']:,} "
-                         f"| {'Y' if s['external_call'] else ''} | {', '.join(s['unresolved'])} |")
-        lines += ["", "## 한계 고지", "",
-                  _LIM_VARIANCE,
-                  "- **작업량 w는 코드 크기만 반영하고 복잡도(분기 수·순환복잡도)는 미반영.** 같은"
-                  " 크기라도 분기가 많은 핸들러는 테스트가 더 필요하나 동일하게 취급된다.",
-                  _LIM_W_RELATIVE,
-                  "- 정적 슬라이스는 리플렉션·동적 라우팅·설정 기반 빈을 과소평가할 수 있음.",
-                  f"- 캘리브레이션 버전: {cal['version']} (N=8 관측 기반 — 대규모 N 외삽 미검증).",
-                  _LIM_UNCAL]
+            lines.append(f"| {_display(s)} | {s['w_tokens']:,.0f} |")
+    w_limit = {"file": "- w는 파일 크기(bytes/4)만 반영하고 복잡도(분기 수 등)는 미반영.",
+               "json": "- w는 사용자 제공값이다 — 검증 없이 상대 비교에만 쓰인다.",
+               "uniform": "- w는 균일 가정이다 — 상대 배분에 영향 없음."}[w_source]
+    lines += ["", "## 한계 고지", "",
+              _LIM_VARIANCE,
+              w_limit,
+              _LIM_W_RELATIVE,
+              f"- 캘리브레이션 버전: {cal['version']} (N=8 관측 기반 — 대규모 N 외삽 미검증).",
+              "- 캘리브레이션의 n과 이 목록의 N은 **같은 단위**로 세어져야 한다"
+              " (단위 일관성 계약 — docs/CONCEPTS.md).",
+              _LIM_UNCAL]
     return lines
+
+
+def _sections_scanner(ctx):
+    """스캐너 소스: 컨트롤러 단위·슬라이스 상위 10·한계 고지."""
+    (cal, p, n, unit, noun, noun_short, generic, src_label, meta, uniform_w,
+     w_source, tertiles, ws, unresolved, interval, k_star, curve, controllers,
+     matrix, outlier_msg, unit_notes, sls, w_soft) = ctx
+    lines = []
+    lines += ["", "## 컨트롤러 단위", "",
+              "> n·Σw·배정 청크는 컨트롤러별로 산출하지만, 비용 계수(a,b,c)는 셀 전역"
+              " 하나다 — 컨트롤러 소속의 분산 설명력 검정(research/unit_variance.py)에서"
+              " 실질 검정 가능한 케이스(petclinic 2건)가 유의하지 않았고(p=0.079, 0.341),"
+              " 나머지는 표본 구조상 검정 불가·검정력 없음이었다.", "",
+              "| 컨트롤러 | n (EP) | Σw (tokens) | 배정 청크 |", "|---|---|---|---|"]
+    for name in sorted(controllers, key=lambda c: -controllers[c]["n"]):
+        info = controllers[name]
+        lines.append(f"| {name} | {info['n']} | {info['w_tokens']:,} "
+                     f"| {', '.join(f'#{i}' for i in info['chunks'])} |")
+    top = sorted(sls, key=lambda s: -s["w_tokens"])[:10]
+    lines += ["", "## 슬라이스 크기 상위 10 엔드포인트", "",
+              "> w는 **코드 크기**(bytes/4)다 — 분기 수 등 복잡도는 반영하지 않는다.", "",
+              "| Endpoint | w (tokens) | external | unresolved |", "|---|---|---|---|"]
+    for s in top:
+        e = s["endpoint"]
+        lines.append(f"| {e['method']} {e['path']} | {s['w_tokens']:,} "
+                     f"| {'Y' if s['external_call'] else ''} | {', '.join(s['unresolved'])} |")
+    lines += ["", "## 한계 고지", "",
+              _LIM_VARIANCE,
+              "- **작업량 w는 코드 크기만 반영하고 복잡도(분기 수·순환복잡도)는 미반영.** 같은"
+              " 크기라도 분기가 많은 핸들러는 테스트가 더 필요하나 동일하게 취급된다.",
+              _LIM_W_RELATIVE,
+              "- 정적 슬라이스는 리플렉션·동적 라우팅·설정 기반 빈을 과소평가할 수 있음.",
+              f"- 캘리브레이션 버전: {cal['version']} (N=8 관측 기반 — 대규모 N 외삽 미검증).",
+              _LIM_UNCAL]
+    return lines
+
+
+def _report_sections(ctx):
+    """소스별 후반 섹션 — 구성이 달라 두 함수로 가른다."""
+    generic = ctx[6]
+    return _sections_generic(ctx) if generic else _sections_scanner(ctx)
 
 
 def _build_report(args, ctx):
@@ -381,7 +407,7 @@ def _build_report(args, ctx):
      matrix, outlier_msg, unit_notes, sls, w_soft) = ctx
     lines = _report_head(args, ctx)
     lines += _report_plan(args, ctx)
-    lines += _report_sections(args, ctx)
+    lines += _report_sections(ctx)
     return lines
 
 
