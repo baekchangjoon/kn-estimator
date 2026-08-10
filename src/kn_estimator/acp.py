@@ -28,6 +28,8 @@ CLIENT_CAPABILITIES = {"fs": {"readTextFile": False, "writeTextFile": False},
                        "terminal": False}
 MAX_CLIENT_REQUESTS = 1000               # 폭주 피어 방어
 HARNESS = "kiro-acp"
+METADATA_METHOD = "_kiro.dev/metadata"   # 턴 종료 시 usage를 싣는 알림
+TRANSCRIPT_NAME = "transcript.jsonl"
 
 
 class _Client:
@@ -118,7 +120,7 @@ class _Client:
                 self._write({"jsonrpc": "2.0", "id": msg["id"],
                              "error": {"code": -32601, "message": "method not found"}})
                 continue
-            if (msg.get("method") == "_kiro.dev/metadata"
+            if (msg.get("method") == METADATA_METHOD
                     and (msg.get("params") or {}).get("turnDurationMs") is not None):
                 saw_final = True
             if want_id is not None and msg.get("id") == want_id:
@@ -140,7 +142,7 @@ class _Client:
 
 def _last(frames, field):
     for msg in reversed(frames):
-        if msg.get("method") != "_kiro.dev/metadata":
+        if msg.get("method") != METADATA_METHOD:
             continue
         value = (msg.get("params") or {}).get(field)
         if value is not None:
@@ -151,7 +153,7 @@ def _last(frames, field):
 def _credits(frames):
     """마지막 metadata 프레임의 크레딧 — 선행 프레임에 취소된 값이 실릴 수 있다."""
     for msg in reversed(frames):
-        if msg.get("method") != "_kiro.dev/metadata":
+        if msg.get("method") != METADATA_METHOD:
             continue
         for entry in (msg.get("params") or {}).get("meteringUsage") or []:
             if isinstance(entry, dict) and entry.get("unit") == "credit":
@@ -204,8 +206,8 @@ def run_turns(client, session_id, prompts, grace, window, runs_dir=None, run_id=
         if _credits(frames) is None:
             # 즉시 실패로 단정하지 않는다 — 부하에서 후행 프레임이 늦을 수 있다.
             frames += client.pump(None, grace=grace * 2)
-        credits = _credits(frames)
-        if credits is None:
+        turn_credits = _credits(frames)
+        if turn_credits is None:
             _flush_partial(runs_dir, run_id, turns)
             raise SystemExit(
                 f"턴 {i}: ACP metering 미수신(_kiro.dev/metadata를 받지 못했다) — "
@@ -221,11 +223,11 @@ def run_turns(client, session_id, prompts, grace, window, runs_dir=None, run_id=
                 "계수가 조용히 붕괴한다. 프로토콜 드리프트일 수 있으니 "
                 "research/kiro-credit-2026-08-10/probe.py로 확인하라.")
         turns.append({"turn": i,
-                      "credits": credits,
+                      "credits": turn_credits,
                       "ctx_tokens": round(pct / 100 * window),
                       "out_tokens": len(_text(frames).encode()) // 4,
                       "wall_ms": _last(frames, "turnDurationMs") or 0})
-        print(f"  턴 {i}/{len(prompts)}: {credits:.4f} cr, "
+        print(f"  턴 {i}/{len(prompts)}: {turn_credits:.4f} cr, "
               f"ctx {turns[-1]['ctx_tokens']:,} tok", file=sys.stderr)
     return turns
 
@@ -241,9 +243,9 @@ def write_outputs(runs_dir, run_id, turns, force):
     d.mkdir(parents=True, exist_ok=True)
     # 존재 판정은 transcript 유무 하나로 한다 — 디렉터리 존재를 기준으로 삼으면
     # --force가 오히려 실패하는 극성 뒤집힘이 생긴다.
-    if not force and (d / "transcript.jsonl").exists():
+    if not force and (d / TRANSCRIPT_NAME).exists():
         raise SystemExit(f"산출물이 이미 있다: {d} — 덮어쓰려면 --force를 쓰라.")
-    _write_atomic(d / "transcript.jsonl", "".join(
+    _write_atomic(d / TRANSCRIPT_NAME, "".join(
         json.dumps({"type": "assistant", "message": {
             "id": f"{run_id}-{t['turn']}",
             "usage": {"cache_read_input_tokens": t["ctx_tokens"],
@@ -283,7 +285,7 @@ def main(argv=None):
 
     run_id = args.run_id or f"acp_{args.label}-{args.model}-n{args.n}-r{args.rep}"
     # 크레딧을 쓰기 **전에** 충돌을 잡는다 — 실행 후에 거부하면 실비만 날린다.
-    existing = Path(args.runs_dir) / run_id / "transcript.jsonl"
+    existing = Path(args.runs_dir) / run_id / TRANSCRIPT_NAME
     if existing.exists() and not args.force:
         raise SystemExit(f"산출물이 이미 있다: {existing.parent} — 덮어쓰려면 --force를 쓰라.")
     client = _Client(os.getcwd(), args.timeout)

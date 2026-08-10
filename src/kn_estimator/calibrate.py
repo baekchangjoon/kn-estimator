@@ -260,6 +260,29 @@ def _corr(xs, ys):
     return (sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / den) if den else 0.0
 
 
+
+def _report_q_out(turns, intercept, q_in, ref_out, min_samples):
+    """q_in 적합의 잔차를 out_tokens에 회귀해 출력 단가를 진단한다.
+
+    ctx와 out이 함께 자라면 단변량 분해가 out 효과를 q_in에 흡수하므로 상관계수를
+    함께 알린다 — 정밀 추정이 아니라 이탈 탐지가 목적이다.
+    """
+    r = _corr([t["ctx_tokens"] for t in turns], [t.get("out_tokens", 0) for t in turns])
+    resid = [(t.get("out_tokens", 0), t["credits"] - (intercept + q_in * t["ctx_tokens"]))
+             for t in turns]
+    fit_out = (_ols([x for x, _ in resid], [y for _, y in resid])
+               if len(resid) >= min_samples else None)
+    if fit_out is None:
+        print("q_out: 산출 생략 — 표본 부족 또는 out_tokens 분산이 0")
+        return
+    q_out = fit_out[0]
+    dev_out = (q_out - ref_out) / ref_out if ref_out else 0.0
+    print(f"q_out = {q_out:.3e} cr/token — 동봉 {ref_out:.3e} 대비 {dev_out:+.1%} "
+          f"(corr(ctx,out)={r:+.2f})")
+    if abs(r) > 0.8:
+        print("경고: ctx와 out이 함께 자라 분해 신뢰도가 낮다 — q_out 편향 가능.")
+
+
 def check_pricing(runs_dir, pricing_spec=None, min_samples=4, tol=0.25):
     """turns.json들로 단가를 회귀해 가격표와 대조한다 (진단 전용).
 
@@ -321,19 +344,7 @@ def check_pricing(runs_dir, pricing_spec=None, min_samples=4, tol=0.25):
         print(f"경고: 동봉 가격표와 {abs(dev):.0%} 차이 — 자기 워크로드의 값으로 "
               "--pricing을 만들어 쓰라 (계수는 작업 조건의 함수다).")
 
-    r = _corr([t["ctx_tokens"] for t in turns], [t.get("out_tokens", 0) for t in turns])
-    resid = [(t.get("out_tokens", 0), t["credits"] - (intercept + q_in * t["ctx_tokens"]))
-             for t in turns]
-    fit_out = _ols([x for x, _ in resid], [y for _, y in resid]) if len(resid) >= min_samples else None
-    if fit_out is None:
-        print("q_out: 산출 생략 — 표본 부족 또는 out_tokens 분산이 0")
-    else:
-        q_out = fit_out[0]
-        dev_out = (q_out - ref_out) / ref_out if ref_out else 0.0
-        print(f"q_out = {q_out:.3e} cr/token — 동봉 {ref_out:.3e} 대비 {dev_out:+.1%} "
-              f"(corr(ctx,out)={r:+.2f})")
-        if abs(r) > 0.8:
-            print("경고: ctx와 out이 함께 자라 분해 신뢰도가 낮다 — q_out 편향 가능.")
+    _report_q_out(turns, intercept, q_in, ref_out, min_samples)
 
 
 def main(argv=None):
