@@ -64,18 +64,6 @@ def load_calibration(path=None):
 
 
 
-def _disclaimer(unit):
-    """비보증 고지 — usd는 기존 문구를 한 글자도 바꾸지 않는다(리포트 골든 불변)."""
-    if unit == units.USD:
-        return ("> **절대 USD는 비보증** — 캘리브레이션은 단일 프로젝트"
-                "(tainted-spring-auth-user) 실측 기반이며,\n"
-                "> 이 보고서의 주 용도는 라벨·모델·청크 구성의 **상대 비교**다.")
-    return (f"> **절대 {units.unit_noun(unit)} 금액은 비보증** — 캘리브레이션은 "
-            "사용자 파일럿 실측 기반이며,\n"
-            "> 이 보고서의 주 용도는 라벨·모델·청크 구성의 **상대 비교**다.")
-
-
-
 def _disclaimer(unit, scanner=False):
     """비보증 고지 — usd는 기존 문구를 한 글자도 바꾸지 않는다(리포트 골든 불변)."""
     if unit == units.USD:
@@ -302,7 +290,15 @@ def main():
     curve = plan_mod.cost_coefficients(cal, args.label, args.model)
 
     cell_meta = cal["cells"].get(f"{args.label}/{args.model}") or {}
+    if cell_meta.get("cost_unit") == units.UNKNOWN:
+        # 단위를 모르면 금액은 의미가 없다 — 숫자를 보여주는 대신 사유를 남긴다.
+        unit = units.UNKNOWN
     unit_notes = []
+    if unit == units.UNKNOWN:
+        unit_notes.append(
+            "> ⚠ 이 셀의 과금 단위를 판정하지 못했다(model_info.rate_unit 부재) — "
+            "금액은 생략한다. `kn-kiro --cost-unit {credit,usd}`로 단위를 지정해 "
+            "원장을 다시 만들라.")
     if unit != units.USD:
         unit_notes.append(
             f"> ⚠ {units.unit_noun(unit)}는 플랜 티어에 따라 달러 가치가 다르므로 "
@@ -404,9 +400,9 @@ def main():
     lines += ["",
         f"## 권장 플랜 ({args.label}×{args.model})", "",
         f"- 청크 수: **{p['n_chunks']}** (평균 K={p['k_avg']})",
-        f"- 예상 총비용: **{units.fmt_money(p['total_cost_usd'], unit)}** / 예상 벽시계: {p['total_wall_s']/3600:.1f}h"
+        f"- 예상 총비용: **{units.fmt_money(p['total_cost_usd'], unit, None)}** / 예상 벽시계: {p['total_wall_s']/3600:.1f}h"
         f" ({'병렬' if args.parallel else '순차'})",
-        (f"- **예측구간: {units.fmt_money(interval[0], unit)} ~ {units.fmt_money(interval[1], unit)}**"
+        (f"- **예측구간: {units.fmt_money(interval[0], unit, ",.0f")} ~ {units.fmt_money(interval[1], unit, ",.0f")}**"
          " — 이 파티션의 α 민감도 × 실측 run 분산. 점추정보다 이 구간으로 해석할 것."
          if interval else "- 예측구간: 산출 불가 (캘리브레이션 부족)"),
         f"- 벽: W_soft={p['w_soft']:,} (품질 정책), W_hard={p['w_hard']:,} (모델 상한 반영)",
@@ -428,7 +424,7 @@ def main():
         if isinstance(v, str):
             lines.append(f"| {key} | {v} | — | — | — |")
         else:
-            lines.append(f"| {key} | {units.fmt_money(v['total_cost_usd'], unit)} | {v['n_chunks']} | {v['k_avg']} | {v['wall_h']}h |")
+            lines.append(f"| {key} | {units.fmt_money(v['total_cost_usd'], unit, None)} | {v['n_chunks']} | {v['k_avg']} | {v['wall_h']}h |")
     if any(isinstance(v, dict) for k, v in matrix.items() if k.endswith("/haiku")):
         lines += ["",
                   "> ⚠ haiku 최저가에는 **검증 통과율 리스크**가 따른다 — 캠페인 실측에서"
@@ -491,7 +487,7 @@ def main():
                   _LIM_UNCAL]
     (out / "kn-report.md").write_text("\n".join(lines) + "\n")
     print(f"N={n} chunks={p['n_chunks']} k_avg={p['k_avg']} "
-          f"est={units.fmt_money(p['total_cost_usd'], unit)}")
+          f"est={units.fmt_money(p['total_cost_usd'], unit, None)}")
     if out_missing_msg:
         print(out_missing_msg)
     if outlier_msg:
@@ -513,16 +509,16 @@ def main():
             shown = units.round_money(
                 c["est_cost_usd"] * (1.15 if c["soft_exceeded"] else 1.0), unit)
             mark = " ⚠soft 초과" if c["soft_exceeded"] else ""
-            print(f"  그룹{i}({ep_labels}) — {units.fmt_money(shown, unit)}, "
+            print(f"  그룹{i}({ep_labels}) — {units.fmt_money(shown, unit, None)}, "
                   f"peak {c['est_peak_context']:,}{mark}")
         many = p["n_chunks"] > 1
         print((f"위 {p['n_chunks']}개 그룹을 각각 **새 독립 세션**으로 돌리세요"
                if many else "위 그룹을 **새 독립 세션**으로 돌리세요")
               + " — 세션을 이어가면 비용이 2차로 돌아갑니다. "
-              f"예상 총 {units.fmt_money(p['total_cost_usd'], unit)}"
+              f"예상 총 {units.fmt_money(p['total_cost_usd'], unit, None)}"
               + (" (병렬 cache_write 할증 5% 포함)" if args.parallel else "")
-              + (f", 예측구간 {units.fmt_money(interval[0], unit)}~"
-                 f"{units.fmt_money(interval[1], unit)}" if interval else "")
+              + (f", 예측구간 {units.fmt_money(interval[0], unit, ',.0f')}~"
+                 f"{units.fmt_money(interval[1], unit, ',.0f')}" if interval else "")
               + ".")
     if not args.calibration:
         # 자체 캘리브레이션 없이 = 동봉(tainted-spring-auth-user) 계수로 돌린 실행. 캘리브레이션은

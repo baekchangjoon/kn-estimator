@@ -414,8 +414,9 @@ opt-in 수동 스모크 절차(`research/.../probe.py` 1턴, 약 0.03 cr)를 CAL
 
 - **bedrock 판별 패턴**: `model_id.lower()`에 `anthropic`·`claude`·`bedrock`·`us.`·
   `eu.` 중 하나라도 포함되면 bedrock 추정(token-stats 선례와 동일). 그 외 unknown.
-- **`unknown` 단위**: 원장에 `cost_unit`을 기록하지 않고, 그런 셀은 리포트에서 금액
-  열을 생략하고 사유를 남긴다.
+- **`unknown` 단위**: 원장에 `cost_unit: "unknown"`을 명시값으로 기록한다(키 부재는
+  레거시 USD를 뜻해 구별이 불가능하다). 그런 셀은 리포트에서 금액을 `—`로 두고
+  사유를 남긴다.
 - **`--sessions-jsonl` 폴백 경로**: `model_info`가 없으므로 단위를 자동 판별할 수
   없다 — `--cost` 지정 시 `--cost-unit {credit,usd}`를 함께 요구한다.
 - **`out_missing` 집계**: 셀의 run 중 하나라도 `out_missing`이면 셀도 `out_missing`.

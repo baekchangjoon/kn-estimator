@@ -157,7 +157,7 @@ kn-estimate <project_root> [옵션]
 | `--targets <파일\|->` | — | 대상 목록 직접 공급 (스캐너 대신). 한 줄에 하나; `-`=stdin(텍스트 전용); `.json`은 `[{id, w?, group?}]` 정밀형 |
 | `--n <개수>` | — | 목록 없이 개수만 — 균일 w 합성 대상 N개 (`project_root`·`--targets`·`--n` 중 정확히 하나) |
 | `--label <이름>` | template | 작업 라벨 — 셀 이름의 앞 절반 (자유 문자열; 동봉 캘리브레이션의 라벨: `template`\|`flat`) |
-| `--model opus\|sonnet\|haiku` | sonnet | 대상 모델 (미캘리브레이션 셀은 `insufficient_calibration` 표기) |
+| `--model <이름>` | sonnet | 대상 모델 — 가격표의 키(자유 문자열). 동봉 USD 표는 `opus\|sonnet\|haiku`, 크레딧 표는 `kiro-default` |
 | `--groups` | off | 비용 최적 생성 묶음을 "그룹N(EP, …)" 실행 지시 형태로 출력 |
 | `--pricing <path\|이름>` | 캘리브레이션 내장값 | 가격표 교체 — 동봉 `kiro-credit`(Kiro 크레딧 실측) 또는 자기 파일 |
 | `--calibration <path\|이름>` | 동봉본(auth-user) | 캘리브레이션 파일 경로 또는 동봉 번들 이름(`petclinic`\|`community`\|`auth-user`) |

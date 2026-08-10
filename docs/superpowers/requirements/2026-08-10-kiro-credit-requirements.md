@@ -7,11 +7,11 @@
 
 ### REQ-001 — 과금 모드 판별과 단위 기록
 - 유형: Functional / 우선순위: Must
-- 설명: `kn-kiro`는 `model_info.rate_unit == "Credit"`이면 `plan_credit`, `model_id.lower()`에 `anthropic|claude|bedrock|us.|eu.` 중 하나가 포함되면 `bedrock_token`, 그 외 `unknown`으로 판별하고, `--cost` 값을 판별된 단위(`credit`/`usd`)로 원장에 기록한다. `unknown`이면 `cost_unit`을 기록하지 않는다. `--cost` 도움말·경고 문구에 "USD 환산" 표현을 쓰지 않는다. `--sessions-jsonl` 폴백 경로는 `model_info`가 없으므로 `--cost` 지정 시 `--cost-unit {credit,usd}`를 함께 요구한다.
+- 설명: `kn-kiro`는 `model_info.rate_unit == "Credit"`이면 `plan_credit`, `model_id.lower()`에 `anthropic|claude|bedrock|us.|eu.` 중 하나가 포함되면 `bedrock_token`, 그 외 `unknown`으로 판별하고, `--cost` 값을 판별된 단위(`credit`/`usd`)로 원장에 기록한다. `unknown`이면 `cost_unit: "unknown"`을 **명시값으로** 기록한다 — 키 부재는 레거시 USD를 뜻하므로 둘을 구별할 수 없게 되기 때문이다(계획 리뷰 GPT-I2 반영). `--cost` 도움말·경고 문구에 "USD 환산" 표현을 쓰지 않는다. `--sessions-jsonl` 폴백 경로는 `model_info`가 없으므로 `--cost` 지정 시 `--cost-unit {credit,usd}`를 함께 요구한다.
 - 수용기준:
   - Given `rate_unit: "Credit"` 대화와 `--cost 1.5`, When `kn-kiro` 실행, Then 원장 행에 `cost: 1.5`와 `cost_unit: "credit"`이 있고 `cost_usd` 키는 없다.
   - Given Bedrock 계열 `model_id`(rate_unit 비Credit) 대화와 `--cost 0.42`, When 실행, Then `cost_unit: "usd"`.
-  - Given rate_unit도 Credit이 아니고 model_id도 위 패턴에 없는 대화와 `--cost 1.0`, When 실행, Then `cost: 1.0`이 기록되고 `cost_unit` 키가 없다.
+  - Given rate_unit도 Credit이 아니고 model_id도 위 패턴에 없는 대화와 `--cost 1.0`, When 실행, Then `cost: 1.0`과 `cost_unit: "unknown"`이 기록된다.
   - Given `--sessions-jsonl`과 `--cost` 지정, `--cost-unit` 미지정, When 실행, Then SystemExit.
   - Given `kn-kiro --help`, When 확인, Then `--cost` 설명에 "USD 환산" 문자열이 없다.
 - 검증 레벨: E2E black-box
@@ -57,7 +57,7 @@
 - 수용기준:
   - Given 크레딧 가격표와 크레딧 셀, When `kn-estimate --groups`, Then stdout·리포트에 `cr` 표기가 있고 `$`·`USD` 문자열이 전혀 없다.
   - Given 같은 실행, When 리포트 확인, Then 환산 불가 캐비앗과 output 저신뢰 문구가 있다.
-  - Given `cost_unit`이 없는(unknown) 셀, When 실행, Then 금액 열이 생략되고 사유가 출력된다.
+  - Given `cost_unit`이 없는(unknown) 셀, When 실행, Then 금액이 `—`로 표시되고 판정 실패 사유가 출력된다.
 - 검증 레벨: E2E black-box
 
 ### REQ-007 — 기계용 JSON의 단위 정직성과 골든 불변
