@@ -163,21 +163,21 @@
 
 | REQ-ID | 요구사항 | 수용 테스트 (tests/test_kiro_credit.py, 별도 표기 제외) | Level | Status |
 |--------|----------|------|-------|--------|
-| REQ-001 | 과금 모드 판별·단위 기록 | test_req001_credit_unit, test_req001_usd_unit | E2E | 🔴 planned |
+| REQ-001 | 과금 모드 판별·단위 기록 | test_req001_credit_unit, test_req001_usd_unit, test_req001_unknown_unit, test_req001_sessions_jsonl_requires_unit, test_req001_help_has_no_usd_wording | E2E | 🔴 planned |
 | REQ-002 | 미지정 비용 필드 부재 | test_req002_no_cost_field, test_req002_calibrate_empty_measured | E2E | 🔴 planned |
-| REQ-003 | 원장 리더 스키마 | test_req003_both_cost_keys, test_req003_new_schema_only, test_req003_missing_field | E2E | 🔴 planned |
+| REQ-003 | 원장 리더 스키마 | test_req003_both_cost_keys, test_req003_new_schema_only, test_req003_missing_field, test_req003_missing_wall_s | E2E | 🔴 planned |
 | REQ-004 | 단위 혼합 금지 | test_req004_mixed_units_cell, test_req004_pricing_unit_mismatch | E2E | 🔴 planned |
 | REQ-005 | 크레딧 셀 하네스 혼합 에러 | test_req005_credit_harness_mixed_errors, test_req005_usd_harness_mixed_warns | E2E | 🔴 planned |
-| REQ-006 | 사람용 단위 표기 | test_req006_report_renders_credits | E2E | 🔴 planned |
+| REQ-006 | 사람용 단위 표기 | test_req006_report_renders_credits, test_req006_credit_caveats, test_req006_unknown_unit_omits_money | E2E | 🔴 planned |
 | REQ-007 | JSON 단위·골든 | test_req007_plan_json_credit_keys, test_req007_usd_golden_unchanged (SUT 부재 시 skip) | E2E | 🔴 planned |
 | REQ-008 | ACP 러너 계측 | test_req008_acp_three_turns, test_req008_last_frame_wins | E2E | 🔴 planned |
-| REQ-009 | metering 미수신 실패 | test_req009_no_metering_exits | E2E | 🔴 planned |
-| REQ-010 | 실행 안전장치 | test_req010_noninteractive_requires_yes, test_req010_timeout, test_req010_early_exit, test_req010_request_cap | E2E | 🔴 planned |
-| REQ-011 | kirocrew 원장 | test_req011_kirocrew_slot, test_req011_unknown_slot | E2E | 🔴 planned |
+| REQ-009 | metering 미수신 실패 | test_req009_no_metering_exits, test_req009_late_metering_recovers | E2E | 🔴 planned |
+| REQ-010 | 실행 안전장치 | test_req010_noninteractive_requires_yes, test_req010_timeout, test_req010_early_exit, test_req010_request_cap, test_req010_existing_run_preserved, test_req010_sigterm_cleanup | E2E | 🔴 planned |
+| REQ-011 | kirocrew 원장 | test_req011_kirocrew_slot, test_req011_unknown_slot, test_req011_multi_date_warns, test_req011_broken_lines_reported, test_req011_transcript_calibrates | E2E | 🔴 planned |
 | REQ-012 | 과소추정 고지 | test_req012_out_missing_caveat | E2E | 🔴 planned |
-| REQ-013 | 가격표·--pricing | test_req013_bundled_pricing_arithmetic, test_req013_pricing_overrides_calibration | E2E+unit | 🔴 planned |
-| REQ-014 | 모델명 자유화 | test_req014_free_model_name, test_req014_unknown_model_lists_keys | E2E | 🔴 planned |
-| REQ-015 | --check-pricing | test_req015_check_pricing_reports, test_req015_check_pricing_warns_on_deviation | E2E | 🔴 planned |
+| REQ-013 | 가격표·--pricing | test_req013_bundled_pricing_arithmetic, test_req013_pricing_overrides_calibration, test_req013_mult_fallback_and_override, test_req013_calibrate_pricing_unit, test_req013_calibrate_unit_mismatch | E2E+unit | 🔴 planned |
+| REQ-014 | 모델명 자유화 | test_req014_free_model_name, test_req014_unknown_model_lists_keys, test_req014_missing_context_window_exits | E2E | 🔴 planned |
+| REQ-015 | --check-pricing | test_req015_check_pricing_reports, test_req015_check_pricing_warns_on_deviation, test_req015_small_sample_skipped, test_req015_missing_turns_reported | E2E | 🔴 planned |
 | REQ-016 | 문서 동기화 | test_req016_docs_synced | integration | 🔴 planned |
 | REQ-017 | 반올림 정밀도 | test_req017_credit_precision, test_req017_usd_precision_unchanged | E2E | 🔴 planned |
 
