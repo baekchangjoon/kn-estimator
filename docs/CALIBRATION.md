@@ -131,28 +131,83 @@ print(f'"cost_usd": {cost:.2f}, "output_tokens": {out}, "turns": {len(seen)}, '
   필드의 합으로 S0(첫 턴)·cmax(최대)·τ(줄 수)만 계산한다. 자기 에이전트의 세션
   로그를 이 형태로 바꾸는 변환 스크립트 하나가 곧 어댑터다.
 
-### 실증된 어댑터 예시 — Kiro CLI (`kn-kiro`)
+### 실증된 어댑터 예시 — Kiro CLI
 
-Kiro CLI용 어댑터가 패키지에 동봉돼 있다 — 설치 시 `kn-kiro` 명령
-(계획·스키마 근거: `docs/superpowers/plans/2026-07-28-kiro2kn-adapter-plan.md`).
-Kiro의 sqlite(`~/Library/Application Support/kiro-cli/data.sqlite3`,
-conversations_v2)에서 턴별 컨텍스트를 복원해 계약 형식으로 변환한다:
+Kiro는 **구독 크레딧(plan_credit)** 으로 과금하며 토큰을 보고하지 않는다. 그래서
+kn-estimator는 크레딧을 달러로 환산하지 않고 **크레딧 단위 그대로** 다룬다 —
+플랜 티어에 따라 크레딧의 달러 가치가 다르기 때문이다. 2026-08-10 실측에서 턴별
+크레딧이 누적 컨텍스트에 거의 정비례함을 확인했고(`research/kiro-credit-2026-08-10/FINDINGS.md`),
+그 단가를 동봉 가격표 `pricing-kiro-credit.json`에 담았다.
+
+취득 경로는 셋이며 **신뢰도가 다르다**:
+
+| 경로 | 크레딧 | 출력 토큰 | 신뢰도 |
+|---|---|---|---|
+| `kn-kiro-acp` (라이브 러너) | 턴별 실측 | 응답 바이트/4 근사 | **높음 — 권장** |
+| `kn-kiro --kirocrew-slot` (kirocrew 원장) | 턴별 실측 | **불가(0)** → 과소추정 | 진단용 |
+| `kn-kiro <conversation_id>` (sqlite) | `--cost` 수기 | 바이트/4 근사 | 보조 |
+
+#### 권장 — `kn-kiro-acp` 라이브 러너
+
+`kiro-cli acp`를 직접 구동해 **실행하면서** 턴별 크레딧·컨텍스트를 계측한다.
+사후 복원이 아니라 실측이다. **실제 크레딧을 소비한다.**
 
 ```bash
-# 가장 흔한 경로 — 파일럿 세션 종료 직후, 그 프로젝트 디렉토리에서 한 줄.
-# --latest가 현재 디렉토리의 가장 최근 Kiro 대화를 자동 선택하고, --label/--model은
-# kn-estimate와 같은 어휘다 (runs/·run_ledger.jsonl은 기본값이라 생략 가능).
-kn-kiro --latest --label template --model sonnet --n 1 --gate pass --cost 0.42
-
-# 세션을 명시 선택해야 할 때:
-kn-kiro --list --cwd ~/work/my-backend
-kn-kiro c7719363 --label template --model sonnet --n 1 --gate pass --cost 0.42
+printf '엔드포인트 A의 테스트를 작성하라\n엔드포인트 B의 테스트를 작성하라\n' > prompts.txt
+kn-kiro-acp --prompts prompts.txt --label analyze --n 2 --gate pass --yes
+kn-calibrate --pricing kiro-credit --ledger run_ledger.jsonl --runs runs/ --out my-cal.json
+kn-estimate <project> --label analyze --model kiro-default --calibration my-cal.json
 ```
 
+`runs/<run_id>/turns.json`에 턴별 `(credits, ctx_tokens, out_tokens, wall_ms)`가
+남는다. 이걸로 자기 워크로드의 단가를 동봉 값과 대조할 수 있다:
+
+```bash
+kn-calibrate --check-pricing runs/      # 진단 전용 — 계수를 덮어쓰지 않는다
+```
+
+#### 이미 kirocrew로 돌린 실행 — `--kirocrew-slot`
+
+```bash
+kn-kiro --kirocrew-slot <슬롯> --label analyze --model kiro-default --n 8 --gate pass
+```
+
+kirocrew 원장(`~/.kiro/crew/usage/tokens/*.jsonl`)에서 턴별 크레딧을 읽는다.
+**출력 토큰을 얻을 수 없어 출력 항이 0으로 적합되고, 그만큼 크레딧이 과소추정된다**
+— kn-estimate가 그 사실을 리포트에 고지한다. 정밀 측정에는 라이브 러너를 쓰라.
+
+#### 보조 — sqlite 대화 변환
+
+```bash
+kn-kiro --latest --label analyze --model kiro-default --n 1 --gate pass --cost 0.42
+```
+
+`conversations_v2`에는 크레딧이 없다(kiro-cli가 종료 시 stderr에 총액 1줄을 낼
+뿐이다) — 그 값을 `--cost`로 직접 넣는다. 단위는 대화의 `model_info.rate_unit`로
+자동 판별한다(Credit → 크레딧, Anthropic/Bedrock 계열 model_id → USD). 미지정 시
+비용 필드를 **기록하지 않는다** — 0은 "공짜"라는 거짓 측정이기 때문이다.
+
 한계: 현 Kiro 버전은 턴별 토큰 필드를 채우지 않아 컨텍스트는
-`context_usage_percentage×윈도우`로, 출력 토큰은 응답 본문 바이트/4로
-근사한다(원장·셀에 `out_approx: true`로 표기됨). 비용은 Kiro 크레딧의 USD
-환산액을 `--cost`로 직접 지정한다.
+`context_usage_percentage×윈도우`로, 출력 토큰은 응답 본문 바이트/4로 근사한다
+(`out_approx: true`).
+
+#### 하네스 분리 계약 — 섞으면 계수가 조용히 틀린다
+
+kirocrew는 턴마다 고정 컨텍스트(약 55K자)를 주입해 `kiro-cli` 직접 실행 대비
+**2.2~2.5배** 크레딧을 쓴다. 이 편향은 턴 수에 비례해 커지므로 상수로 환산할 수
+없다. 따라서 `kiro-acp`·`kirocrew`·`kiro-cli`는 **다른 하네스**이며, 크레딧 셀에서
+이들이 섞이면 `kn-calibrate`가 **에러로 거부**한다(USD 셀은 경고만 — 기존 동작 보존).
+
+#### kiro-cli 버전업 시 — 수동 스모크
+
+이 어댑터는 kiro-cli의 ACP 프로토콜(핸드셰이크 버전, `_kiro.dev/metadata` 프레임
+모양)에 의존한다. 자동 테스트는 스텁으로 돌기 때문에 **프로토콜 드리프트를 잡지
+못한다.** kiro-cli를 올린 뒤에는 1턴 프로브로 확인하라(약 0.03 크레딧):
+
+```bash
+python3 research/kiro-credit-2026-08-10/probe.py "Reply with exactly: OK"
+# metadata 프레임에 meteringUsage·turnDurationMs가 보이면 정상
+```
 
 - **주의 — 계수는 하네스의 함수다.** S0는 지침·시스템 프롬프트 크기, τ·out_env는
   에이전트의 행동 패턴에서 온다 (실측: Kiro S0≈13.8K vs Claude Code 66K).

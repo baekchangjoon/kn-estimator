@@ -51,6 +51,10 @@ python3.12 -m venv .venv && .venv/bin/pip install -e '.[test]'
 - **2026-07-27** SUT 교체: 동봉 캘리브레이션을 캠페인(auth-user) 실측으로 교체,
   `W_SOFT_DEFAULT` 330K 재산정(현세대 env≈178K가 구 180K 벽을 채우는 F7 퇴화 방지),
   레거시 SUT 원자료 제거·명칭 익명화, 테스트·문서 petclinic 재기준선.
+- **2026-08-10** Kiro 크레딧 통합: 과금 단위(크레딧/USD)를 원장→계수→리포트 전
+  구간에서 분리 취급, `kn-kiro-acp` 라이브 러너로 턴별 크레딧 실측, kirocrew 원장
+  수용, 크레딧 가격표 동봉 — 근거는 `research/kiro-credit-2026-08-10/FINDINGS.md`
+  (2차 전제를 Kiro에서 실증: q_in≈1.55e-05 cr/token, R²≥0.9999).
 - **2026-07-28** 범용 앞단: `--targets`/`--n`(스캐너 우회, 임의 단위) + 공통 w
   이상치 감지, `docs/CONCEPTS.md` 신설 — 뒷단(plan/model) 무수정, REQ-001~013
   (docs/superpowers/requirements/2026-07-28-targets-frontend-requirements.md).
