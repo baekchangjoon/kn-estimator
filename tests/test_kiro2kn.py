@@ -37,7 +37,11 @@ def _turn(pct=None, tokens=None, prompt=None, assistant_bytes=400):
 def _conversation(cid, cwd, turns, created=1_784_000_000_000, wall_ms=120_000,
                   window=WINDOW, drop_keys=()):
     value = {"conversation_id": cid, "history": turns,
-             "model_info": {"model_name": "auto", "context_window_tokens": window}}
+             # 실DB 실측 스키마(2026-08-10): model_info에는 rate_unit/rate_multiplier/
+             # model_id도 있다. 과금 모드 판별이 이 키들을 읽는다.
+             "model_info": {"model_name": "auto", "model_id": "auto",
+                            "rate_unit": "Credit", "rate_multiplier": 1.0,
+                            "context_window_tokens": window}}
     for k in drop_keys:
         value.pop(k, None)
     return (cwd, cid, json.dumps(value), created, created + wall_ms)

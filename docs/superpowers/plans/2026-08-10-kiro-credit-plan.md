@@ -240,14 +240,15 @@ def money_key(base, unit):
 없으면 SystemExit이며, 위에 나열한 호출부 3곳을 전부 갱신한다. `plan.build_plan`의
 반올림(`round(..., 2)` 2곳)은 `units.round_money(..., unit)`으로 바꾼다.
 
-- [ ] **Step 3: 동봉 크레딧 가격표**
+- [ ] **Step 3: 동봉 크레딧 가격표** (전역 배수도 Kiro 논리 1.0/0.0로 둔다 — USD의
+  0.1/2.0을 복사하면 비-kiro-default 모델명에서 캐시 할증이 조용히 주입된다, 리뷰 C-I8)
 
 ```json
 {"unit": "credit",
  "source": "research/kiro-credit-2026-08-10/FINDINGS.md — kiro-cli 2.16.2, plan_credit, 컨텍스트 3.6K~25K, 필러 주입 조건",
  "confidence": {"input": "high — 독립 2회 R²>=0.9999, 기울기 1.5% 이내 일치",
                 "output": "low — 단일 대비·무반복, ±수십% 가능"},
- "cache_read_mult": 0.1, "cache_write_mult": 2.0,
+ "cache_read_mult": 1.0, "cache_write_mult": 0.0,
  "kiro-default": {"input": 15.5, "output": 90.0,
                   "cache_read_mult": 1.0, "cache_write_mult": 0.0,
                   "context_window": 200000}}
@@ -277,7 +278,7 @@ Run: `PYTHONPATH=src .venv/bin/python -m pytest -q` → 기존 무회귀
   any 집계, `measured_costs`를 `units.round_money`로.
 - [ ] **Step 3: `--pricing`** 추가(기본 = 현행 USD 상수). 산출 파일의 `pricing`을
   그 내용으로 쓴다.
-- [ ] **Step 4: green** — `-k "req002 or req003 or req004 or req005 or req012 or req017"` PASS,
+- [ ] **Step 4: green** — `-k "req003 or req004 or req005 or req017 or req002_calibrate"` PASS (kn-kiro/cli 의존 서브테스트 `req002_no_cost_field`·`req012`는 Task 5·4 이후 — 리뷰 C-I2),
   동봉 번들 재생성 diff 없음 확인:
   `PYTHONPATH=src .venv/bin/python -m kn_estimator.calibrate --ledger results/campaign/auth-user/run_ledger.jsonl --runs results/campaign/auth-user/runs --out /tmp/regen.json && diff /tmp/regen.json src/kn_estimator/data/calibration.json`
 - [ ] **Step 5: Commit** — `feat(calibrate): cost unit schema, mixing guards, pricing input`
@@ -286,7 +287,7 @@ Run: `PYTHONPATH=src .venv/bin/python -m pytest -q` → 기존 무회귀
 
 ### Task 4: 리포트·JSON 단위 인지 (A의 소비 측)
 
-**REQ-IDs:** REQ-006, REQ-007, REQ-012
+**REQ-IDs:** REQ-006, REQ-007, REQ-012, REQ-014(cli.py `--model` choices 제거·미지 모델 SystemExit)
 
 **Files:** Modify `src/kn_estimator/cli.py`
 
@@ -307,7 +308,7 @@ Run: `PYTHONPATH=src .venv/bin/python -m pytest -q` → 기존 무회귀
 
 ### Task 5: kn-kiro 확장 (A의 취득 측 + C)
 
-**REQ-IDs:** REQ-001, REQ-011
+**REQ-IDs:** REQ-001, REQ-002(원장 write 측), REQ-011, REQ-014(kiro.py `--model` choices 제거)
 
 **Files:** Modify `src/kn_estimator/kiro.py`; Create `src/kn_estimator/kirocrew.py`
 
@@ -341,8 +342,11 @@ Run: `PYTHONPATH=src .venv/bin/python -m pytest -q` → 기존 무회귀
   종료를 보장한다(리뷰 G-I6). **stderr에도 리더 스레드를 붙여 지속 드레인**한다 —
   PIPE를 열고 비우지 않으면 긴 실행에서 버퍼가 차 하위 프로세스가 멈춘다(리뷰 GPT-I7).
   타임아웃은 `time.monotonic()` 기준(시계 변경 무관). 클라이언트발 요청 `-32601`
-  자동 응답 + 상한 1000.
-- [ ] **Step 2: 턴 루프** — 프롬프트 줄마다 `session/prompt` → 응답 후 grace 드레인 →
+  자동 응답 + 상한 1000. **stdout 읽기(리더 스레드)와 응답 쓰기는 반드시 분리**한다 —
+  합치면 요청 폭주 시 파이프 교착이 난다(리뷰 C-I10).
+- [ ] **Step 2: 턴 루프** — **연구 코드의 `pump()`에는 조기 반환이 없어 매 턴 grace
+  전체를 대기한다(리뷰 C-I7)** — `turnDurationMs`를 관측하고 큐가 비면 즉시 반환하는
+  로직을 새로 넣는다. 프롬프트 줄마다 `session/prompt` → 응답 후 grace 드레인 →
   `turnDurationMs` 확인 → 미수신이면 grace 2배로 1회 재드레인 → 그래도 없으면
   SystemExit("metering"). 마지막 프레임의 credits/ctx%/duration 채택.
 - [ ] **Step 3: 산출** — transcript.jsonl / turns.json / 원장 1행. 기존 산출물이
@@ -365,6 +369,8 @@ Run: `PYTHONPATH=src .venv/bin/python -m pytest -q` → 기존 무회귀
 - [ ] **Step 1: 회귀 구현** — `turns.json` 수집(없는 run은 건너뛰고 건수 보고),
   q_in은 `out_tokens <= median` 턴만으로 credits~ctx_tokens 단변량 OLS,
   q_out은 그 잔차를 out_tokens에 회귀. 표본 <4 또는 분산 0이면 사유 출력 후 생략.
+  **Python 3.9 호환(리뷰 C-I5)**: `statistics.linear_regression`은 3.10+이므로 쓰지
+  않고 `Σ(x-x̄)(y-ȳ)/Σ(x-x̄)²` 수동 OLS로 구현한다.
   동봉 대비 편차 ±25% 초과 시 경고. 파일 미변경.
   **공선성 고지(리뷰 GPT-I10)**: 두 설명변수가 함께 자라면 단변량 분해가 q_out 효과를
   q_in에 흡수한다. `corr(ctx_tokens, out_tokens)`를 함께 출력하고 |r| > 0.8이면
