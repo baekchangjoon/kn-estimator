@@ -25,6 +25,8 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
+from . import kirocrew, units
+
 DEFAULT_DB = Path.home() / "Library/Application Support/kiro-cli/data.sqlite3"
 HARNESS = "kiro-cli"
 
@@ -176,6 +178,62 @@ def from_sessions_jsonl(path):
     return out_bytes // 4, wall_s
 
 
+
+_BEDROCK_HINTS = ("anthropic", "claude", "bedrock", "us.", "eu.")
+
+
+def detect_billing(value):
+    """대화의 과금 단위 — `credit` | `usd` | `unknown`.
+
+    실DB 실측(2026-08-10): `model_info`에 `rate_unit`("Credit")·`rate_multiplier`·
+    `model_id`가 있다. 크레딧 과금이면 Anthropic 리스트가로 환산한 달러는
+    무의미하므로 단위를 원장에 남겨 하류가 섞지 못하게 한다.
+    """
+    mi = (value or {}).get("model_info") or {}
+    if mi.get("rate_unit") == "Credit":
+        return units.CREDIT
+    model_id = str(mi.get("model_id") or "").lower()
+    if any(h in model_id for h in _BEDROCK_HINTS):
+        return units.USD
+    return units.UNKNOWN
+
+
+def _cost_fields(cost, unit):
+    """비용 필드 — 미지정이면 키 자체를 만들지 않는다(0 기록 금지)."""
+    if cost is None:
+        return {}
+    return {"cost": cost, "cost_unit": unit}
+
+
+def _from_kirocrew(args, cost):
+    """kirocrew 원장에서 턴별 크레딧을 읽어 원장 행·트랜스크립트를 만든다."""
+    base = args.kirocrew_dir or kirocrew.default_dir()
+    turns, skipped, n_dates = kirocrew.load_slot(base, args.kirocrew_slot)
+    if skipped:
+        print(f"경고: kirocrew 샤드에서 파싱 불가 {skipped}줄을 건너뛰었다.",
+              file=sys.stderr)
+    if n_dates > 1:
+        print(f"경고: 슬롯 '{args.kirocrew_slot}'이 {n_dates}개 날짜 샤드에 걸쳐 있다 — "
+              "전 구간을 하나의 run으로 집계한다. 다른 실행이 섞였는지 확인하라.",
+              file=sys.stderr)
+    usages = [{"cache_read_input_tokens": t["context_used"], "input_tokens": 0,
+               "cache_creation_input_tokens": 0} for t in turns]
+    run_id = (args.run_id or
+              f"{args.kirocrew_slot}_{args.label}-{args.model}-n{args.n}-r{args.rep}")
+    tr = write_transcript(args.runs_dir, run_id, args.kirocrew_slot, usages)
+    row = {"run_id": run_id, "label": args.label, "model": args.model,
+           "role": "run_total", "n": args.n, "rep": args.rep, "gate": args.gate,
+           # 크레딧은 원장 실측, 출력 토큰은 이 경로에서 얻을 수 없다.
+           **_cost_fields(cost if cost is not None
+                          else round(sum(t["credits"] for t in turns), 6), units.CREDIT),
+           "output_tokens": 0, "wall_s": round(sum(t["duration_ms"] for t in turns) / 1000),
+           "harness": "kirocrew", "out_approx": True, "out_missing": True}
+    append_ledger(args.ledger, row)
+    print(f"{tr} 생성 ({len(turns)}턴)")
+    print(f"{args.ledger}에 1줄 추가: run_id={run_id} cost={row.get('cost')} cr "
+          "(출력 미측정 — 계수가 과소추정된다)")
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(
         description="Kiro CLI 세션 → kn-calibrate 입력 변환 (docs/CALIBRATION.md §5)")
@@ -192,14 +250,20 @@ def main(argv=None):
                     help="원장 전용 폴백 — sqlite에서 정리된 대화의 이벤트 로그")
     ap.add_argument("--label",
                     help="작업 라벨 — kn-estimate와 같은 어휘 (--model과 함께 지정)")
-    ap.add_argument("--model", choices=["sonnet", "opus", "haiku"],
-                    help="대상 모델 (--label과 함께 지정)")
+    ap.add_argument("--model", help="대상 모델 (--label과 함께 지정; 자유 문자열)")
     ap.add_argument("--n", type=int, help="이 run이 처리한 엔드포인트 수")
     ap.add_argument("--rep", type=int, default=1, help="반복 번호")
     ap.add_argument("--gate", choices=["pass", "fail"],
                     help="게이트 판정 (사용자 책임 — 컴파일 기준 권장)")
     ap.add_argument("--cost", type=float,
-                    help="이 run의 비용(USD 환산). 미지정 시 0 + 경고")
+                    help="이 run의 실측 비용 — 단위는 대화의 과금 모드로 판별한다 "
+                         "(크레딧이면 크레딧 값, Bedrock이면 달러). 미지정 시 기록 생략")
+    ap.add_argument("--cost-unit", choices=["credit", "usd"],
+                    help="--cost의 단위를 직접 지정 (--sessions-jsonl에서는 필수)")
+    ap.add_argument("--kirocrew-slot",
+                    help="kirocrew 원장의 슬롯 이름 — 턴별 크레딧을 그 원장에서 읽는다")
+    ap.add_argument("--kirocrew-dir",
+                    help="kirocrew 데이터 홈 (기본 $KIROCREW_HOME 또는 ~/.kiro/crew)")
     ap.add_argument("--run-id", help="원장 run_id (기본: <cwd이름>_<label>-<model>-n<n>-r<rep>)")
     ap.add_argument("--runs-dir", default="runs", help="트랜스크립트 디렉토리 (기본 runs/)")
     ap.add_argument("--ledger", default="run_ledger.jsonl",
@@ -220,18 +284,25 @@ def main(argv=None):
         raise SystemExit("--label/--model, --n, --gate 는 변환에 필수다.")
     cost = args.cost
     if cost is None:
-        print("경고: --cost 미지정 — cost_usd=0으로 기록한다 (상대 비교 전용). "
-              "Kiro 크레딧의 USD 환산액을 아는 경우 --cost로 지정하라.",
-              file=sys.stderr)
-        cost = 0.0
+        # 0은 "공짜"라는 거짓 측정이다 — 필드를 아예 남기지 않는다.
+        print("경고: --cost 미지정 — cost 필드를 기록하지 않는다 (계수는 산출되지만 "
+              "예측구간 밴드가 기본값으로 퇴화한다). 실측 크레딧을 원하면 "
+              "kn-kiro-acp 라이브 러너를 쓰라.", file=sys.stderr)
+
+    if args.kirocrew_slot:
+        return _from_kirocrew(args, cost)
 
     if args.sessions_jsonl:
+        if cost is not None and not args.cost_unit:
+            raise SystemExit("--sessions-jsonl 경로에는 과금 모드를 판별할 model_info가 "
+                             "없다 — --cost를 쓰려면 --cost-unit {credit,usd}도 지정하라.")
         out_tokens, wall_s = from_sessions_jsonl(args.sessions_jsonl)
         run_id = args.run_id or f"kiro_{args.label}-{args.model}-n{args.n}-r{args.rep}"
         row = {"run_id": run_id, "label": args.label, "model": args.model,
                "role": "run_total",
                "n": args.n, "rep": args.rep, "gate": args.gate,
-               "cost_usd": cost, "output_tokens": out_tokens, "wall_s": wall_s,
+               **_cost_fields(cost, args.cost_unit),
+               "output_tokens": out_tokens, "wall_s": wall_s,
                "harness": HARNESS, "out_approx": True}
         append_ledger(args.ledger, row)
         print(f"{args.ledger}에 1줄 추가 (트랜스크립트 없음 — 이 run은 "
@@ -257,7 +328,8 @@ def main(argv=None):
     row = {"run_id": run_id, "label": args.label, "model": args.model,
            "role": "run_total",
            "n": args.n, "rep": args.rep, "gate": args.gate,
-           "cost_usd": cost, "output_tokens": out_tokens, "wall_s": wall_s,
+           **_cost_fields(cost, args.cost_unit or detect_billing(value)),
+           "output_tokens": out_tokens, "wall_s": wall_s,
            "harness": HARNESS, "out_approx": out_approx}
     append_ledger(args.ledger, row)
     print(f"{tr} 생성 ({len(usages)}턴)")

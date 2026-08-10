@@ -126,7 +126,7 @@ def test_req001_credit_unit(tmp_path, monkeypatch, capsys):
     db = _db(tmp_path, _conv(rate_unit="Credit"))
     led = tmp_path / "l.jsonl"
     _run(monkeypatch, kiro, ["conv-1", "--label", "analyze", "--model", "kiro-default",
-                             "--n", "1", "--cost", "1.5", "--db", db,
+                             "--n", "1", "--gate", "pass", "--cost", "1.5", "--db", db,
                              "--runs-dir", str(tmp_path / "runs"), "--ledger", str(led)])
     row = _ledger_rows(led)[0]
     assert row["cost"] == 1.5 and row["cost_unit"] == "credit"
@@ -138,7 +138,7 @@ def test_req001_usd_unit(tmp_path, monkeypatch, capsys):
     db = _db(tmp_path, _conv(rate_unit="Token", model_id="anthropic.claude-sonnet"))
     led = tmp_path / "l.jsonl"
     _run(monkeypatch, kiro, ["conv-1", "--label", "analyze", "--model", "sonnet",
-                             "--n", "1", "--cost", "0.42", "--db", db,
+                             "--n", "1", "--gate", "pass", "--cost", "0.42", "--db", db,
                              "--runs-dir", str(tmp_path / "runs"), "--ledger", str(led)])
     assert _ledger_rows(led)[0]["cost_unit"] == "usd"
 
@@ -148,7 +148,7 @@ def test_req001_unknown_unit(tmp_path, monkeypatch, capsys):
     db = _db(tmp_path, _conv(rate_unit="Token", model_id="mystery-9"))
     led = tmp_path / "l.jsonl"
     _run(monkeypatch, kiro, ["conv-1", "--label", "analyze", "--model", "mystery-9",
-                             "--n", "1", "--cost", "1.0", "--db", db,
+                             "--n", "1", "--gate", "pass", "--cost", "1.0", "--db", db,
                              "--runs-dir", str(tmp_path / "runs"), "--ledger", str(led)])
     row = _ledger_rows(led)[0]
     assert row["cost"] == 1.0 and row["cost_unit"] == "unknown"
@@ -161,7 +161,7 @@ def test_req001_sessions_jsonl_requires_unit(tmp_path, monkeypatch):
                               "usage": {"output_tokens": 5}}}) + "\n")
     with pytest.raises(SystemExit) as e:
         _run(monkeypatch, kiro, ["--sessions-jsonl", str(ev), "--label", "analyze",
-                                 "--model", "kiro-default", "--n", "1", "--cost", "1.0",
+                                 "--model", "kiro-default", "--n", "1", "--gate", "pass", "--cost", "1.0",
                                  "--ledger", str(tmp_path / "l.jsonl")])
     assert "cost-unit" in str(e.value)
 
@@ -182,7 +182,7 @@ def test_req002_no_cost_field(tmp_path, monkeypatch, capsys):
     db = _db(tmp_path, _conv())
     led = tmp_path / "l.jsonl"
     _run(monkeypatch, kiro, ["conv-1", "--label", "analyze", "--model", "kiro-default",
-                             "--n", "1", "--db", db, "--runs-dir", str(tmp_path / "runs"),
+                             "--n", "1", "--gate", "pass", "--db", db, "--runs-dir", str(tmp_path / "runs"),
                              "--ledger", str(led)])
     row = _ledger_rows(led)[0]
     assert "cost" not in row and "cost_usd" not in row
@@ -488,7 +488,7 @@ def test_req011_kirocrew_slot(tmp_path, monkeypatch, capsys):
     crew = _crew(tmp_path / "crew", "s1", [0.1, 0.2, 0.3])
     led = tmp_path / "l.jsonl"
     _run(monkeypatch, kiro, ["--kirocrew-slot", "s1", "--kirocrew-dir", crew,
-                             "--label", "analyze", "--model", "kiro-default", "--n", "3",
+                             "--label", "analyze", "--model", "kiro-default", "--n", "3", "--gate", "pass",
                              "--runs-dir", str(tmp_path / "runs"), "--ledger", str(led)])
     row = _ledger_rows(led)[0]
     assert row["cost"] == pytest.approx(0.6) and row["harness"] == "kirocrew"
@@ -500,7 +500,7 @@ def test_req011_unknown_slot(tmp_path, monkeypatch):
     crew = _crew(tmp_path / "crew", "s1", [0.1])
     with pytest.raises(SystemExit) as e:
         _run(monkeypatch, kiro, ["--kirocrew-slot", "nope", "--kirocrew-dir", crew,
-                                 "--label", "a", "--model", "m", "--n", "1",
+                                 "--label", "a", "--model", "m", "--n", "1", "--gate", "pass",
                                  "--ledger", str(tmp_path / "l.jsonl")])
     assert "s1" in str(e.value)
 
@@ -511,7 +511,7 @@ def test_req011_multi_date_warns(tmp_path, monkeypatch, capsys):
     _crew(crew, "s1", [0.1, 0.2], date="2026-08-09")
     _crew(crew, "s1", [0.3], date="2026-08-10")
     _run(monkeypatch, kiro, ["--kirocrew-slot", "s1", "--kirocrew-dir", str(crew),
-                             "--label", "a", "--model", "m", "--n", "3",
+                             "--label", "a", "--model", "m", "--n", "3", "--gate", "pass",
                              "--runs-dir", str(tmp_path / "runs"),
                              "--ledger", str(tmp_path / "l.jsonl")])
     assert "날짜" in capsys.readouterr().err
@@ -521,7 +521,7 @@ def test_req011_broken_lines_reported(tmp_path, monkeypatch, capsys):
     from kn_estimator import kiro
     crew = _crew(tmp_path / "crew", "s1", [0.1, 0.2], extra_lines=["{broken", ""])
     _run(monkeypatch, kiro, ["--kirocrew-slot", "s1", "--kirocrew-dir", crew,
-                             "--label", "a", "--model", "m", "--n", "2",
+                             "--label", "a", "--model", "m", "--n", "2", "--gate", "pass",
                              "--runs-dir", str(tmp_path / "runs"),
                              "--ledger", str(tmp_path / "l.jsonl")])
     err = capsys.readouterr().err
@@ -535,7 +535,7 @@ def test_req011_transcript_calibrates(tmp_path, monkeypatch, capsys):
     for n, rep in ((1, 1), (1, 2), (3, 1), (3, 2)):
         _run(monkeypatch, kiro, ["--kirocrew-slot", "s1", "--kirocrew-dir", crew,
                                  "--label", "analyze", "--model", "kiro-default",
-                                 "--n", str(n), "--rep", str(rep),
+                                 "--n", str(n), "--rep", str(rep), "--gate", "pass",
                                  "--run-id", f"k{n}_{rep}",
                                  "--runs-dir", str(runs), "--ledger", str(led)])
     out = tmp_path / "c.json"
