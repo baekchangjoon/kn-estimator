@@ -1,0 +1,19 @@
+{
+  "_source": "research/kiro-credit-2026-08-10 실측 (kiro-cli 2.16.2, 2026-08-10). 스텁이 임의 합성한 모양이 아니라 실기기 관측 형태를 재생한다.",
+  "initialize_result": {
+    "protocolVersion": 1,
+    "agentCapabilities": {"loadSession": true,
+                          "promptCapabilities": {"image": true, "audio": false,
+                                                 "embeddedContext": false},
+                          "mcpCapabilities": {"http": true, "sse": false},
+                          "sessionCapabilities": {}, "auth": {}},
+    "authMethods": [],
+    "agentInfo": {"name": "kiro-cli", "version": "2.16.2"}
+  },
+  "session_update": {"update": {"content": {"text": "STUB OUTPUT "}}},
+  "metadata_partial": {"contextUsagePercentage": 1.2588000297546387},
+  "metadata_final": {"contextUsagePercentage": 1.2588000297546387,
+                     "meteringUsage": [{"value": 0.029445238474295185,
+                                        "unit": "credit", "unitPlural": "credits"}],
+                     "turnDurationMs": 2581}
+}
