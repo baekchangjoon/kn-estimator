@@ -237,7 +237,44 @@ def _from_kirocrew(args, cost):
           "(출력 미측정 — 계수가 과소추정된다)")
 
 
-def main(argv=None):
+
+def _check_sources(args):
+    """입력 소스 조합 검증 — 조용한 우선순위 선택을 만들지 않는다."""
+    if args.latest and args.conversation:
+        raise SystemExit("--latest와 conversation_id 접두는 동시에 쓸 수 없다 — "
+                         "다른 세션이 조용히 선택되는 것을 막기 위해서다.")
+    if args.latest and args.sessions_jsonl:
+        raise SystemExit("--latest와 --sessions-jsonl은 동시에 쓸 수 없다.")
+    if not (args.label and args.model and args.n and args.gate):
+        raise SystemExit("--label/--model, --n, --gate 는 변환에 필수다.")
+    if args.kirocrew_slot:
+        if args.cost_unit and args.cost_unit != units.CREDIT:
+            raise SystemExit(f"--kirocrew-slot은 크레딧 원장이라 --cost-unit "
+                             f"{args.cost_unit}과 함께 쓸 수 없다.")
+        if args.sessions_jsonl or args.conversation or args.latest:
+            raise SystemExit("--kirocrew-slot은 다른 입력 소스(--sessions-jsonl, "
+                             "conversation_id, --latest)와 함께 쓸 수 없다.")
+    if args.sessions_jsonl and args.cost is not None and not args.cost_unit:
+        raise SystemExit("--sessions-jsonl 경로에는 과금 모드를 판별할 model_info가 "
+                         "없다 — --cost를 쓰려면 --cost-unit {credit,usd}도 지정하라.")
+
+
+def _from_sessions_jsonl(args, cost):
+    """원장 전용 폴백 — 트랜스크립트가 없어 계수에서는 제외된다."""
+    out_tokens, wall_s = from_sessions_jsonl(args.sessions_jsonl)
+    run_id = args.run_id or f"kiro_{args.label}-{args.model}-n{args.n}-r{args.rep}"
+    row = {"run_id": run_id, "label": args.label, "model": args.model,
+           "role": "run_total",
+           "n": args.n, "rep": args.rep, "gate": args.gate,
+           **_cost_fields(cost, args.cost_unit),
+           "output_tokens": out_tokens, "wall_s": wall_s,
+           "harness": HARNESS, "out_approx": True}
+    append_ledger(args.ledger, row)
+    print(f"{args.ledger}에 1줄 추가 (트랜스크립트 없음 — 이 run은 "
+          "kn-calibrate에서 missing_transcript로 계수에서 제외된다)")
+
+
+def _build_parser():
     ap = argparse.ArgumentParser(
         description="Kiro CLI 세션 → kn-calibrate 입력 변환 (docs/CALIBRATION.md §5)")
     ap.add_argument("conversation", nargs="?",
@@ -271,6 +308,11 @@ def main(argv=None):
     ap.add_argument("--runs-dir", default="runs", help="트랜스크립트 디렉토리 (기본 runs/)")
     ap.add_argument("--ledger", default="run_ledger.jsonl",
                     help="원장 파일 — 한 줄 append (기본 run_ledger.jsonl)")
+    return ap
+
+
+def main(argv=None):
+    ap = _build_parser()
     args = ap.parse_args(argv)
 
     if args.list:
@@ -278,13 +320,7 @@ def main(argv=None):
         list_conversations(con, args.cwd)
         return
 
-    if args.latest and args.conversation:
-        raise SystemExit("--latest와 conversation_id 접두는 동시에 쓸 수 없다 — "
-                         "다른 세션이 조용히 선택되는 것을 막기 위해서다.")
-    if args.latest and args.sessions_jsonl:
-        raise SystemExit("--latest와 --sessions-jsonl은 동시에 쓸 수 없다.")
-    if not (args.label and args.model and args.n and args.gate):
-        raise SystemExit("--label/--model, --n, --gate 는 변환에 필수다.")
+    _check_sources(args)
     cost = args.cost
     if cost is None:
         # 0은 "공짜"라는 거짓 측정이다 — 필드를 아예 남기지 않는다.
@@ -293,30 +329,9 @@ def main(argv=None):
               "kn-kiro-acp 라이브 러너를 쓰라.", file=sys.stderr)
 
     if args.kirocrew_slot:
-        if args.cost_unit and args.cost_unit != units.CREDIT:
-            raise SystemExit(f"--kirocrew-slot은 크레딧 원장이라 --cost-unit "
-                             f"{args.cost_unit}과 함께 쓸 수 없다.")
-        if args.sessions_jsonl or args.conversation or args.latest:
-            raise SystemExit("--kirocrew-slot은 다른 입력 소스(--sessions-jsonl, "
-                             "conversation_id, --latest)와 함께 쓸 수 없다.")
         return _from_kirocrew(args, cost)
-
     if args.sessions_jsonl:
-        if cost is not None and not args.cost_unit:
-            raise SystemExit("--sessions-jsonl 경로에는 과금 모드를 판별할 model_info가 "
-                             "없다 — --cost를 쓰려면 --cost-unit {credit,usd}도 지정하라.")
-        out_tokens, wall_s = from_sessions_jsonl(args.sessions_jsonl)
-        run_id = args.run_id or f"kiro_{args.label}-{args.model}-n{args.n}-r{args.rep}"
-        row = {"run_id": run_id, "label": args.label, "model": args.model,
-               "role": "run_total",
-               "n": args.n, "rep": args.rep, "gate": args.gate,
-               **_cost_fields(cost, args.cost_unit),
-               "output_tokens": out_tokens, "wall_s": wall_s,
-               "harness": HARNESS, "out_approx": True}
-        append_ledger(args.ledger, row)
-        print(f"{args.ledger}에 1줄 추가 (트랜스크립트 없음 — 이 run은 "
-              "kn-calibrate에서 missing_transcript로 계수에서 제외된다)")
-        return
+        return _from_sessions_jsonl(args, cost)
 
     con = _connect(args.db)
     if args.latest:
