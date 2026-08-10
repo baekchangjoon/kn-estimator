@@ -12,6 +12,7 @@ turnDurationMs를 얻는다 (프로토콜 실측: research/kiro-credit-2026-08-1
 import argparse
 import json
 import os
+import collections
 import queue
 import signal
 import subprocess
@@ -38,6 +39,7 @@ class _Client:
     """
 
     def __init__(self, cwd, timeout):
+        self.timeout = timeout
         exe = os.environ.get("KIRO_CLI_BIN", "kiro-cli")
         try:
             self.proc = subprocess.Popen(
@@ -47,7 +49,7 @@ class _Client:
             raise SystemExit(f"'{exe} acp' 실행 실패: {e} (KIRO_CLI_BIN으로 지정 가능)")
         self.deadline = time.monotonic() + timeout
         self.q = queue.Queue()
-        self.err = []
+        self.err = collections.deque(maxlen=200)   # 400자 tail만 쓴다
         self._id = 0
         self.client_requests = 0
         threading.Thread(target=self._read_stdout, daemon=True).start()
@@ -88,8 +90,8 @@ class _Client:
         frames, saw_final = [], False
         end = time.monotonic() + grace if want_id is None else self.deadline
         while time.monotonic() < end:
-            if time.monotonic() > self.deadline:
-                raise SystemExit(f"타임아웃 — {int(time.monotonic() - end)}초 내 응답 없음")
+            if want_id is not None and time.monotonic() > self.deadline:
+                raise SystemExit(f"타임아웃 — --timeout({self.timeout:.0f}초) 내 응답 없음")
             try:
                 line = self.q.get(timeout=0.1)
             except queue.Empty:
@@ -120,7 +122,11 @@ class _Client:
                     and (msg.get("params") or {}).get("turnDurationMs") is not None):
                 saw_final = True
             if want_id is not None and msg.get("id") == want_id:
-                break
+                return frames
+        if want_id is not None:
+            # 루프를 다 돌고 나왔다 = 데드라인 초과. 조용히 부분 프레임을 돌려주면
+            # 상위가 "조기 종료"로 오진한다 — 타임아웃임을 명시한다.
+            raise SystemExit(f"타임아웃 — --timeout({self.timeout:.0f}초) 내 응답 없음")
         return frames
 
     def close(self):
@@ -175,7 +181,19 @@ def read_prompts(path):
     return prompts
 
 
-def run_turns(client, session_id, prompts, grace, window):
+def _flush_partial(runs_dir, run_id, turns):
+    """실패 경로에서 이미 **지불된** 턴을 보존한다 — 재실행 비용을 날리지 않는다."""
+    if not turns:
+        return
+    d = Path(runs_dir) / run_id
+    d.mkdir(parents=True, exist_ok=True)
+    _write_atomic(d / "turns.partial.json",
+                  json.dumps(turns, indent=1, ensure_ascii=False))
+    print(f"이미 실행된 {len(turns)}턴을 {d/'turns.partial.json'}에 보존했다.",
+          file=sys.stderr)
+
+
+def run_turns(client, session_id, prompts, grace, window, runs_dir=None, run_id=None):
     turns = []
     for i, prompt in enumerate(prompts, 1):
         req = client.send("session/prompt",
@@ -188,14 +206,23 @@ def run_turns(client, session_id, prompts, grace, window):
             frames += client.pump(None, grace=grace * 2)
         credits = _credits(frames)
         if credits is None:
+            _flush_partial(runs_dir, run_id, turns)
             raise SystemExit(
                 f"턴 {i}: ACP metering 미수신(_kiro.dev/metadata를 받지 못했다) — "
                 "측정 실패를 0으로 기록하지 않는다. 프로토콜 드리프트일 수 있으니 "
                 "research/kiro-credit-2026-08-10/probe.py로 확인하라.")
         pct = _last(frames, "contextUsagePercentage")
+        if pct is None:
+            _flush_partial(runs_dir, run_id, turns)
+            # 0으로 기록하면 트랜스크립트가 전 턴 0 컨텍스트가 되고, 계수가
+            # delta_env=0으로 붕괴해 추정이 조용히 무너진다 — credits와 같은 등급으로 죽는다.
+            raise SystemExit(
+                f"턴 {i}: contextUsagePercentage 미수신 — 컨텍스트를 0으로 기록하면 "
+                "계수가 조용히 붕괴한다. 프로토콜 드리프트일 수 있으니 "
+                "research/kiro-credit-2026-08-10/probe.py로 확인하라.")
         turns.append({"turn": i,
                       "credits": credits,
-                      "ctx_tokens": round((pct or 0.0) / 100 * window),
+                      "ctx_tokens": round(pct / 100 * window),
                       "out_tokens": len(_text(frames).encode()) // 4,
                       "wall_ms": _last(frames, "turnDurationMs") or 0})
         print(f"  턴 {i}/{len(prompts)}: {credits:.4f} cr, "
@@ -211,10 +238,9 @@ def _write_atomic(path, text):
 
 def write_outputs(runs_dir, run_id, turns, force):
     d = Path(runs_dir) / run_id
-    try:
-        d.mkdir(parents=True, exist_ok=not force)
-    except FileExistsError:
-        raise SystemExit(f"산출물이 이미 있다: {d} — 덮어쓰려면 --force를 쓰라.")
+    d.mkdir(parents=True, exist_ok=True)
+    # 존재 판정은 transcript 유무 하나로 한다 — 디렉터리 존재를 기준으로 삼으면
+    # --force가 오히려 실패하는 극성 뒤집힘이 생긴다.
     if not force and (d / "transcript.jsonl").exists():
         raise SystemExit(f"산출물이 이미 있다: {d} — 덮어쓰려면 --force를 쓰라.")
     _write_atomic(d / "transcript.jsonl", "".join(
@@ -273,7 +299,8 @@ def main(argv=None):
         if not session or "result" not in session:
             raise SystemExit(client._died("session/new 실패"))
         turns = run_turns(client, session["result"]["sessionId"], prompts,
-                          args.grace, args.context_window)
+                          args.grace, args.context_window,
+                          args.runs_dir, run_id)
     finally:
         client.close()
 

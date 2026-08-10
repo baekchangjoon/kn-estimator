@@ -160,8 +160,14 @@ def build_matrix(sls, cal, w_hard, w_soft, parallel=False):   # 인자 순서 = 
             matrix[key] = f"insufficient_calibration ({cal['skipped_cells'][key]})"
             continue
         label, mdl = key.rsplit("/", 1)   # model은 뒤쪽 고정 — 방어적 파싱
-        pm = plan_mod.build_plan(sls, cal, label=label, mdl=mdl,
-                                 w_hard=w_hard, w_soft=w_soft, parallel=parallel)
+        try:
+            pm = plan_mod.build_plan(sls, cal, label=label, mdl=mdl,
+                                     w_hard=w_hard, w_soft=w_soft, parallel=parallel)
+        except SystemExit as e:
+            # 부분 가격표(--pricing)에서 매트릭스의 다른 행이 값을 못 매기는 것은
+            # 선택 셀과 무관하다 — 그 행만 사유로 표기하고 실행은 계속한다.
+            matrix[key] = f"no_pricing ({e})"
+            continue
         if pm.get("status"):
             # 선택 셀이 아니어도 벽을 못 맞추는 셀이 있을 수 있다. 크래시 대신 표기.
             matrix[key] = pm["status"]
@@ -402,7 +408,7 @@ def main():
         f"- 청크 수: **{p['n_chunks']}** (평균 K={p['k_avg']})",
         f"- 예상 총비용: **{units.fmt_money(p['total_cost_usd'], unit, None)}** / 예상 벽시계: {p['total_wall_s']/3600:.1f}h"
         f" ({'병렬' if args.parallel else '순차'})",
-        (f"- **예측구간: {units.fmt_money(interval[0], unit, ",.0f")} ~ {units.fmt_money(interval[1], unit, ",.0f")}**"
+        (f"- **예측구간: {units.fmt_money(interval[0], unit, ',.0f')} ~ {units.fmt_money(interval[1], unit, ',.0f')}**"
          " — 이 파티션의 α 민감도 × 실측 run 분산. 점추정보다 이 구간으로 해석할 것."
          if interval else "- 예측구간: 산출 불가 (캘리브레이션 부족)"),
         f"- 벽: W_soft={p['w_soft']:,} (품질 정책), W_hard={p['w_hard']:,} (모델 상한 반영)",
