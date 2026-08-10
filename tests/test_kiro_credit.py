@@ -646,7 +646,7 @@ def test_req013_bundled_pricing_arithmetic():
     # 이 패턴을 인식하지 못해 오탐으로 올린다.
     assert m["input"] * m["cache_read_mult"] / 1e6 == pytest.approx(1.55e-05)  # NOSONAR
     assert m["output"] / 1e6 == pytest.approx(9.0e-05)  # NOSONAR
-    assert p["unit"] == "credit" and m["cache_write_mult"] == 0.0
+    assert p["unit"] == "credit" and m["cache_write_mult"] == pytest.approx(0.0)
     assert "confidence" in p and "source" in p
 
 

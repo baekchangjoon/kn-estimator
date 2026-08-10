@@ -10,9 +10,9 @@ turnDurationMs를 얻는다 (프로토콜 실측: research/kiro-credit-2026-08-1
 **실제 크레딧을 소비한다.** 실행 전 턴 수를 알리고 확인을 받는다.
 """
 import argparse
+import collections
 import json
 import os
-import collections
 import queue
 import signal
 import subprocess
@@ -30,6 +30,7 @@ MAX_CLIENT_REQUESTS = 1000               # 폭주 피어 방어
 HARNESS = "kiro-acp"
 METADATA_METHOD = "_kiro.dev/metadata"   # 턴 종료 시 usage를 싣는 알림
 TRANSCRIPT_NAME = "transcript.jsonl"
+_EOF = object()                          # stdout 스트림 종료 신호
 
 
 class _Client:
@@ -83,6 +84,48 @@ class _Client:
                      "params": params})
         return self._id
 
+    def _timeout(self):
+        return SystemExit(f"타임아웃 — --timeout({self.timeout:.0f}초) 내 응답 없음")
+
+    def _classify(self, msg, want_id):
+        """프레임 하나를 처리하고 루프에 줄 신호를 돌려준다.
+
+        `"answer"` = want_id의 응답을 받음, `"final"` = 턴을 마감하는 metadata,
+        `None` = 계속. 클라이언트발 요청은 여기서 즉시 -32601로 응답한다.
+        """
+        if msg.get("method") and "id" in msg:      # 클라이언트발 요청
+            self.client_requests += 1
+            if self.client_requests > MAX_CLIENT_REQUESTS:
+                raise SystemExit(
+                    f"에이전트 요청이 상한({MAX_CLIENT_REQUESTS})을 넘었다 — 중단한다.")
+            self._write({"jsonrpc": "2.0", "id": msg["id"],
+                         "error": {"code": -32601, "message": "method not found"}})
+            return None
+        if want_id is not None and msg.get("id") == want_id:
+            return "answer"
+        if (msg.get("method") == METADATA_METHOD
+                and (msg.get("params") or {}).get("turnDurationMs") is not None):
+            return "final"
+        return None
+
+    def _next_msg(self, want_id, saw_final):
+        """큐에서 다음 JSON 프레임 하나. `None`이면 계속, `_EOF`면 스트림 종료."""
+        try:
+            line = self.q.get(timeout=0.1)
+        except queue.Empty:
+            return _EOF if (want_id is None and saw_final) else None
+        if line is None:
+            if want_id is not None:
+                raise SystemExit(self._died("응답 대기 중"))
+            return _EOF
+        line = line.strip()
+        if not line:
+            return None
+        try:
+            return json.loads(line)
+        except ValueError:
+            return None                        # 비JSON 잡음 줄은 무시한다
+
     def pump(self, want_id=None, grace=0.0):
         """want_id 응답까지, 또는 grace 동안 프레임을 모은다.
 
@@ -93,42 +136,21 @@ class _Client:
         end = time.monotonic() + grace if want_id is None else self.deadline
         while time.monotonic() < end:
             if want_id is not None and time.monotonic() > self.deadline:
-                raise SystemExit(f"타임아웃 — --timeout({self.timeout:.0f}초) 내 응답 없음")
-            try:
-                line = self.q.get(timeout=0.1)
-            except queue.Empty:
-                if want_id is None and saw_final:
-                    break
-                continue
-            if line is None:
-                if want_id is not None:
-                    raise SystemExit(self._died("응답 대기 중"))
+                raise self._timeout()
+            msg = self._next_msg(want_id, saw_final)
+            if msg is _EOF:
                 break
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                msg = json.loads(line)
-            except ValueError:
+            if msg is None:
                 continue
             frames.append(msg)
-            if msg.get("method") and "id" in msg:      # 클라이언트발 요청
-                self.client_requests += 1
-                if self.client_requests > MAX_CLIENT_REQUESTS:
-                    raise SystemExit(
-                        f"에이전트 요청이 상한({MAX_CLIENT_REQUESTS})을 넘었다 — 중단한다.")
-                self._write({"jsonrpc": "2.0", "id": msg["id"],
-                             "error": {"code": -32601, "message": "method not found"}})
-                continue
-            if (msg.get("method") == METADATA_METHOD
-                    and (msg.get("params") or {}).get("turnDurationMs") is not None):
-                saw_final = True
-            if want_id is not None and msg.get("id") == want_id:
+            signal_ = self._classify(msg, want_id)
+            if signal_ == "answer":
                 return frames
+            saw_final = saw_final or signal_ == "final"
         if want_id is not None:
             # 루프를 다 돌고 나왔다 = 데드라인 초과. 조용히 부분 프레임을 돌려주면
             # 상위가 "조기 종료"로 오진한다 — 타임아웃임을 명시한다.
-            raise SystemExit(f"타임아웃 — --timeout({self.timeout:.0f}초) 내 응답 없음")
+            raise self._timeout()
         return frames
 
     def close(self):
