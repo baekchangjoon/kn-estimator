@@ -138,6 +138,7 @@ w_i는 절대 토큰이 아니라 δ·out·τ의 곱셈 공변량(ŵ^α)으로�
 | 서빙 시스템 | 멀티턴 대화는 역사 토큰의 KV 캐시를 반복 재계산해 서빙 비용이 높다 — 재사용으로 e2e 추론 비용 최대 70% 절감 | [CachedAttention, USENIX ATC'24](https://www.usenix.org/conference/atc24/presentation/gao-bin-cost) ([arXiv:2403.19708](https://arxiv.org/abs/2403.19708)) |
 | 계산 복잡도 | self-attention 계산량은 시퀀스 길이에 O(n²) | [Attention Is All You Need](https://arxiv.org/abs/1706.03762) |
 | 평가 방법론 | 에이전트는 정확도와 비용을 함께 최적화 대상으로 평가해야 한다 | [AI Agents That Matter](https://arxiv.org/abs/2407.01502) |
+| 하네스 실증 | Kiro 구독 크레딧에서도 턴별 비용이 누적 컨텍스트에 비례해 총액이 2차 | [research/kiro-credit-2026-08-10/FINDINGS.md](research/kiro-credit-2026-08-10/FINDINGS.md) (이 저장소 실측) |
 
 층위를 섞지 않도록 주의하십시오: 계산 복잡도의 O(n²)는 forward pass 이야기이고
 API 과금은 토큰당 선형입니다 — 이 도구가 다루는 2차는 **매 턴 히스토리 재전송의
@@ -158,6 +159,7 @@ kn-estimate <project_root> [옵션]
 | `--label <이름>` | template | 작업 라벨 — 셀 이름의 앞 절반 (자유 문자열; 동봉 캘리브레이션의 라벨: `template`\|`flat`) |
 | `--model opus\|sonnet\|haiku` | sonnet | 대상 모델 (미캘리브레이션 셀은 `insufficient_calibration` 표기) |
 | `--groups` | off | 비용 최적 생성 묶음을 "그룹N(EP, …)" 실행 지시 형태로 출력 |
+| `--pricing <path\|이름>` | 캘리브레이션 내장값 | 가격표 교체 — 동봉 `kiro-credit`(Kiro 크레딧 실측) 또는 자기 파일 |
 | `--calibration <path\|이름>` | 동봉본(auth-user) | 캘리브레이션 파일 경로 또는 동봉 번들 이름(`petclinic`\|`community`\|`auth-user`) |
 | `--w-soft <n>` | 330000 | 품질 정책 벽 (초과 시 패널티+경고, 유효 W_hard로 캡) |
 | `--w-hard <n>` | 900000 | 모델 상한 벽 (모델별 윈도우×0.9로 자동 캡 — haiku 180K) |

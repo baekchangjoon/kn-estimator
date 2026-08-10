@@ -140,6 +140,7 @@ backed at distinct layers by published work and official documentation:
 | Serving systems | Multi-turn conversations repeatedly recompute the KV caches of historical tokens, incurring high serving cost — reuse cuts end-to-end inference cost by up to 70% | [CachedAttention, USENIX ATC'24](https://www.usenix.org/conference/atc24/presentation/gao-bin-cost) ([arXiv:2403.19708](https://arxiv.org/abs/2403.19708)) |
 | Compute complexity | Self-attention compute is O(n²) in sequence length | [Attention Is All You Need](https://arxiv.org/abs/1706.03762) |
 | Evaluation methodology | Agents should be evaluated and optimized jointly on accuracy and cost | [AI Agents That Matter](https://arxiv.org/abs/2407.01502) |
+| Harness evidence | On Kiro subscription credits too, per-turn cost tracks accumulated context, so the total is quadratic | [research/kiro-credit-2026-08-10/FINDINGS.md](research/kiro-credit-2026-08-10/FINDINGS.md) (measured in this repo, Korean) |
 
 Keep the layers apart: the O(n²) of self-attention is about a single forward
 pass, while API billing is linear per token — the quadratic this tool models
@@ -161,6 +162,7 @@ kn-estimate <project_root> [options]
 | `--label <name>` | template | Task label — the first half of the cell name (free string; bundled labels: `template`\|`flat`) |
 | `--model opus\|sonnet\|haiku` | sonnet | Target model (uncalibrated cells are reported as `insufficient_calibration`) |
 | `--groups` | off | Print the cost-optimal batches as runnable "groupN(EP, …)" instructions |
+| `--pricing <path\|name>` | from calibration | Replace the price table — bundled `kiro-credit` (measured Kiro credits) or your own file |
 | `--calibration <path\|name>` | bundled (auth-user) | Calibration file path or a bundled name (`petclinic`\|`community`\|`auth-user`) |
 | `--w-soft <n>` | 330000 | Quality-policy wall (penalty + warning above it; capped at the effective W_hard) |
 | `--w-hard <n>` | 900000 | Model ceiling wall (auto-capped at 0.9× the model window — 180K for haiku) |
