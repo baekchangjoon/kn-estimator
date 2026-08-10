@@ -7,3 +7,5 @@ __pycache__/
 .kn-*/
 build/
 dist/
+coverage.xml
+.coverage
