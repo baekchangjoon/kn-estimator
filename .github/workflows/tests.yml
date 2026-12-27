@@ -15,4 +15,12 @@ jobs:
           python-version: "3.12"
       - run: pip install -e '.[test]'
       # SUT(petclinic 사본)·외부 샘플 의존 테스트는 CI에서 skip된다 (로컬과 동일 규약)
-      - run: python -m pytest tests/ -q --cov=kn_estimator --cov-report=term
+      - run: python -m pytest tests/ -q --cov=kn_estimator --cov-report=term --junitxml=junit-unit.xml
+      - name: Upload test results (JUnit XML)
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: junit-unit
+          path: junit-unit.xml
+          if-no-files-found: warn
+          retention-days: 90
